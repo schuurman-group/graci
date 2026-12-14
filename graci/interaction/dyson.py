@@ -136,8 +136,8 @@ class Dyson(interaction.Interaction):
                 # bra/ket states 
                 self.build_grp_tensor('bra', b_lbl, 
                                       'ket', k_lbl,
-                                      ci_tran, dys_orbs, 
-                                      self.dyson_orbs)
+                                      ci_tran, dys_orbs,
+                                      self.dyson_orbs, ms_diag=False)
 
                 bitwf_init.finalize()
 
