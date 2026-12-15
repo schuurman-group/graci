@@ -606,44 +606,18 @@ class Interaction:
 
     @timing.timed
     def build_grp_tensor(self, bra_grp, bra_ci, ket_grp, ket_ci,
-                         ci_pair, ci_tens, grp_tens, ms_diag=True):
+                                            ci_pair, ci_tens, grp_tens):
         """
         Rotate a tensor in the basis of ci states into one in the
         basis of group states.
-
-        ms_diag=True: the operator is spin-free (rank 0 in spin space,
-        e.g. 1-TDMs, overlaps), so only bra/ket components with
-        M_bra == M_ket contribute. The bra and ket groups must then
-        either both be spin-free or both hold spin states.
-
-        ms_diag=False: every pair of bra/ket M_s components is summed
-        (the behaviour used by the Dyson orbital code).
         """
 
         if ci_tens.shape[1:] != grp_tens.shape[1:]:
-            sys.exit('ERROR tensor shape mis-match. ci_tens.shape = ' +
-                      str(ci_tens.shape[1:]) + '/ grp_tens.shape = ' +
+            sys.exit('ERROR tensor shape mis-match. ci_tens.shape = ' + 
+                      str(ci_tens.shape[1:]) + '/ grp_tens.shape = ' + 
                       str(grp_tens.shape[1:]))
 
-        bra_spin = self.is_spin_states(bra_grp)
-        ket_spin = self.is_spin_states(ket_grp)
-
-        # pairs of (bra, ket) M_s component indices that contribute
-        m_pairs = None
-        if ms_diag:
-            if bra_spin != ket_spin:
-                sys.exit('ERROR build_grp_tensor: a spin-free operator '+
-                         'between a spin-state group and a spin-free '+
-                         'group is ambiguous -- expand the spin-free '+
-                         'group into its M_s components (spin=True)')
-            if bra_spin:
-                b_M = self.groups[bra_grp].ci_M[bra_ci]
-                k_M = self.groups[ket_grp].ci_M[ket_ci]
-                m_pairs = [(ib, ik) for ib in range(len(b_M))
-                                    for ik in range(len(k_M))
-                                    if abs(b_M[ib] - k_M[ik]) < 1.e-8]
-
-        # tensor is assumed to be in basis of ci states. Compute the
+        # tensor is assumed to be in basis of ci states. Compute the 
         # contribution of each CI pair to each GROUP pair
         for i in range(len(ci_pair)):
             cpair   = ci_pair[i]
@@ -655,14 +629,10 @@ class Interaction:
                 bvec  = self.get_vector(bra_grp, gpair[0])
                 kvec  = self.get_vector(ket_grp, gpair[1])
 
-                if m_pairs is None:
-                    b_cf = [bvec[b] for b in bra_ind]
-                    k_cf = [kvec[k] for k in ket_ind]
-                    cf = sum( [np.conj(b)*k for k in k_cf for b in b_cf] )
-                else:
-                    cf = sum( [np.conj(bvec[bra_ind[ib]]) *
-                                       kvec[ket_ind[ik]]
-                                       for ib, ik in m_pairs] )
+                b_cf = [bvec[b] for b in bra_ind]
+                k_cf = [kvec[k] for k in ket_ind]
+
+                cf = sum( [np.conj(b)*k for k in k_cf for b in b_cf] )
 
                 if abs(cf) > 1.e-10:
                     grp_tens[j, ...] += cf * ci_tens[i, ...]
