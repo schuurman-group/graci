@@ -419,9 +419,14 @@ class Transition(interaction.Interaction):
             bst = self.trans_list[it][0]
             kst = self.trans_list[it][1]
 
-            wt, ndo = orbitals.build_ndos(b_rdm(bst, rep=self.representation),
-                                          k_rdm(kst, rep=self.representation),
-                                          basis=basis, mos=self.mos)
+            # the rdm functions are indexed by the states of the
+            # underlying objects, not by M_s-expanded group indices
+            wt, ndo = orbitals.build_ndos(
+                         b_rdm(self.obj_state('bra', bst),
+                                              rep=self.representation),
+                         k_rdm(self.obj_state('ket', kst),
+                                              rep=self.representation),
+                         basis=basis, mos=self.mos)
             ndos.append(ndo)
             wts.append(wt)
 
@@ -440,7 +445,8 @@ class Transition(interaction.Interaction):
                 occ[0::2]    = wt[:npair]
                 occ[1::2]    = wt[-1:-npair-1:-1]
 
-                fname = 'ndo_'+str(kst+1)+'_to_'+str(bst+1)+'_molden'
+                fname = 'ndo_'+self.state_tag('ket', kst)+'_to_'+ \
+                        self.state_tag('bra', bst)+'_molden'
                 orbitals.export_orbitals(fname, self.mol, orbs,
                                 orb_occ=occ, 
                                 orb_dir='Transition.'+str(self.label),
@@ -493,7 +499,8 @@ class Transition(interaction.Interaction):
                 occ[0::2]    =  wt[0,:npair].real
                 occ[1::2]    =  wt[1,:npair].real
 
-                fname = 'nto_'+str(kst+1)+'_to_'+str(bst+1)+'_molden'
+                fname = 'nto_'+self.state_tag('ket', kst)+'_to_'+ \
+                        self.state_tag('bra', bst)+'_molden'
                 orbitals.export_orbitals(fname, self.mol, orbs,
                                 orb_occ=occ, 
                                 orb_dir='Transition.'+str(self.label),
@@ -875,6 +882,30 @@ class Transition(interaction.Interaction):
             tens[..., indx] = self.contract_tdm(mo_ints, tdm)
 
         return tens
+
+    #
+    def obj_state(self, grp_name, g_st):
+        """
+        return the state index in the underlying group object
+        (CI or spin-orbit object) of group state g_st. Only differs
+        from g_st if the group was expanded into M_s components.
+        """
+        if grp_name in getattr(self, 'ms_expanded', []):
+            lbl, st, m = self.get_ci_index(grp_name, g_st)
+            return st
+        return g_st
+
+    #
+    def state_tag(self, grp_name, g_st):
+        """
+        return a 1-based label for group state g_st for file names:
+        'n' or, if the group was expanded into M_s components,
+        'nM<m>' (e.g. '1M-2.0')
+        """
+        if grp_name in getattr(self, 'ms_expanded', []):
+            lbl, st, m = self.get_ci_index(grp_name, g_st)
+            return str(st+1)+'M'+str(m)
+        return str(g_st+1)
 
     #
     def state_blocks(self, grp_name):
