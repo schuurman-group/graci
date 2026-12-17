@@ -88,13 +88,28 @@ def generate(ci_method):
             ref_nconf, confunits)
     (ref_nconf, confunits) = libs.lib_func('generate_ref_confs', args)
 
+    # States cannot be requested in an irrep that contains no
+    # reference space configurations
+    for i in ci_method.irreps_nonzero():
+        if ref_nconf[i] == 0:
+            sys.exit('\n ERROR in ref_space.generate: '
+                     + str(ci_method.nstates[i]) + ' states requested'
+                     + ' in irrep ' + str(i) + ', but the reference'
+                     + ' space contains no configurations of this'
+                     + ' symmetry')
+
     # Retrieve the reference space configuration scratch file names
-    confnames = []
+    # Note that irreps with no reference space configurations are
+    # flagged by bitci with a negative scratch file number, and have
+    # no associated scratch file
+    confnames = ['' for i in range(nirr)]
     name      = ' '
     for i in range(nirr):
+        if confunits[i] < 0:
+            continue
         args = (confunits[i], name)
         name = libs.lib_func('retrieve_filename', args)
-        confnames.append(name)
+        confnames[i] = name
 
     return ref_nconf, confunits, confnames
 
