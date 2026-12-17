@@ -12,6 +12,7 @@ import graci.utils.basis as basis
 import graci.utils.rydano as rydano
 import graci.core.molecule as molecule
 import graci.core.scf as scf
+import graci.core.casscf as casscf
 import graci.tools.parameterize as parameterize
 import graci.methods.dftmrci as dftmrci
 import graci.methods.dftmrci2 as dftmrci2
@@ -523,11 +524,13 @@ def replicate_sections(run_list):
     misc_objs   = params.valid_objs
     for g_obj in params.ci_objs + params.postci_objs + params.si_objs:
         misc_objs.remove(g_obj)
-    for g_obj in ['Molecule','Scf','Parameterize']:
+    for g_obj in ['Molecule','Scf', 'Casscf', 'Parameterize']:
         misc_objs.remove(g_obj)
 
+    #scf_objs    = [obj for obj in run_list
+    #                 if type(obj).__name__ == 'Scf']
     scf_objs    = [obj for obj in run_list
-                     if type(obj).__name__ == 'Scf']
+                     if type(obj).__name__ in params.scf_objs]
     ci_objs     = [obj for obj in run_list
                      if type(obj).__name__ in params.ci_objs]
     postci_objs = [obj for obj in run_list
@@ -653,8 +656,10 @@ def replicate_sections(run_list):
 
     # if we have any diabatisation runs, then check
     # and, if necessary, disable the propagation of MOs
+    #new_scf_objs = [obj for obj in new_run_list
+    #                if type(obj).__name__ == 'Scf']
     new_scf_objs = [obj for obj in new_run_list
-                    if type(obj).__name__ == 'Scf']
+                    if type(obj).__name__ in params.scf_objs]
     new_ci_objs  = [obj for obj in new_run_list
                     if type(obj).__name__ in params.ci_objs]
     for ci_obj in new_ci_objs:

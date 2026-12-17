@@ -263,6 +263,85 @@ def print_scf_summary(scf):
     return
 
 #
+def print_casscf_header(scf):
+    """print the CASSCF header"""
+    global file_names
+
+    LLEN = 76
+
+    with output_file(file_names['out_file'], 'a+') as outfile:
+        #if str(getattr(scf, 'backend', 'pyscf')).lower() == 'native':
+        #    title = 'SCF Computation (native backend), label = '+str(scf.label)
+        #else:
+        #    title = 'SCF Computation with PySCF, label = '+str(scf.label)
+        title = 'CASSCF Computation with PySCF, label = '+str(scf.label)
+
+        ## only native pyscf supported at the moment
+        lpad = int(0.5*(max(0,LLEN-len(title))))
+        pstr = str('*'.ljust(lpad)+title)
+        pstr = pstr.ljust(LLEN-1)+'*'
+
+        outfile.write('\n\n '+str('*'*LLEN))
+        outfile.write(  '\n '+str('*'.ljust(LLEN-1))+'*')
+        outfile.write(  '\n '+str(pstr))
+        outfile.write(  '\n '+str('*'.ljust(LLEN-1))+'*')
+        outfile.write(  '\n '+str('*'*LLEN))
+
+        if scf.restart:
+            outfile.write('\n\n **** RESTART ACTIVATED ****\n\n')
+            outfile.write(' Extracting SCF result from checkpoint file:'
+                          + str(file_names['chkpt_file'])+'\n\n')
+
+        outfile.flush()
+
+    return
+
+def print_casscf_summary(scf):
+    """print summary of the SCF computation"""
+    global file_names
+
+    with output_file(file_names['out_file'], 'a+') as outfile:
+        if scf.mol.use_df:
+            outfile.write(' density fitting employed, basis: '+
+                            str(scf.auxbasis)+'\n')
+
+        info = getattr(scf, 'scf_info', None)
+        if str(getattr(scf, 'backend', 'pyscf')).lower() == 'native' and info:
+            outfile.write(' native SCF: {:d} cycles ({:d} with the open-shell shortcut), '
+                          '|g| = {:.1e}, dE = {:.1e}\n'.format(info['cycles'],
+                          info['shortcut_cycles'], info['gradient_norm'], info['delta_e']))
+            outfile.write(' time {:.2f} s (J {:.2f}, K {:.2f}, XC {:.2f}; AO values {}),'
+                          ' PySCF data {:.2f} s\n'.format(info['time_run'], info['time_j'],
+                          info['time_k'], info['time_xc'],
+                          'cached' if info['ao_cache'] else 'streamed', info['time_data']))
+            if info['min_overlap_eig'] < 1e-7:
+                outfile.write(' WARNING: smallest overlap eigenvalue {:.1e} '
+                              '(near-linear dependence)\n'.format(info['min_overlap_eig']))
+        outfile.write(' REF energy        = {:16.10f}\n'.format(scf.energy))
+        outfile.write(' Nuclear Repulsion = {:16.10f}\n\n'.format(scf.mol.enuc))
+        outfile.write(' Orbital Energies and Occupations\n')
+        outfile.write(' --------------------------------\n')
+        outfile.write(' {:>5}  {:>9}  {:>10}  {:>8}  {:>8}\n'.
+              format('Index','Symmetry','Energy','Occ','Nat Occ'))
+
+        orb_cnt = np.zeros(scf.mol.n_irrep(), dtype=int)
+
+        for iorb in range(scf.nmo):
+            sym_indx = scf.orb_sym[iorb]
+            orb_cnt[sym_indx] += 1
+            outfile.write(' {:5d}  {:>4d}({:>3})  {:10.5f}  {:8.2f}  {:8.2f}\n'.
+                  format(iorb+1,
+                         orb_cnt[sym_indx],
+                         scf.orb_irrep[iorb],
+                         scf.orb_ener[iorb],
+                         scf.orb_occ[iorb],
+                         scf.natorb_occ[iorb]))
+        outfile.flush()
+
+    return
+
+
+#
 def print_dftmrci_header(label):
     global file_names
 

@@ -12,6 +12,7 @@ import json as json
 import graci.core.params as params
 import graci.core.molecule as molecule
 import graci.core.scf as scf
+import graci.core.casscf as casscf
 import graci.core.bitciwfn as bitciwfn
 import graci.tools.parameterize as parameterize
 import graci.methods.dftmrci as dftmrci

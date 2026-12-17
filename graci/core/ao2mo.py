@@ -117,6 +117,7 @@ class Ao2mo:
                 os.remove('tmp_eri')
 
         else:
+            self.times['source'] = 'build without DF'
             eri_ao = scf.mol.pymol().intor('int2e_sph', aosym='s8')
             eri_mo = ao2mo.incore.full(eri_ao, self.orbs)
             del(eri_ao)

@@ -56,6 +56,45 @@ scf_kword      = {'xc'             : str,
                   'mem_budget'     : float,
                   'label'          : str}
 
+
+# DFT section input keywords and data types
+casscf_kword    = {'xc'             : str,
+                  'restart'        : bool,
+                  'chkfile'        : str,
+                  'print_orbitals' : bool,
+                  'verbose'        : bool,
+                  'charge'         : int,
+                  'mult'           : int,
+                  'max_iter'       : int,
+                  'init_guess'     : str,
+                  'diag_method'    : str,
+                  'diis_start'     : int,
+                  'diis_space'     : int,
+                  #'lvl_shift'      : float,
+                  'grid_level'     : int,
+                  #'grid_partition' : str,
+                  #'grid_step'      : str,
+                  #'grid_adjust'    : str,
+                  #'grid_shells'    : int,
+                  'damp_fac'       : float,
+                  'chk_stable'     : bool,
+                  'conv_tol'       : float,
+                  'conv_tol_grad'  : float,
+                  #'x2c'            : bool,
+                  #'cosmo'          : bool,
+                  #'solvent'        : str,
+                  'degeneracy'     : int,
+                  'highspin_guess' : bool,
+                  'ncas'           : int,
+                  'nelecas_a'        : int,
+                  'nelecas_b'        : int,
+                  'fix_spin'       : bool,
+                  'mol_label'      : str,
+                  'guess_label'    : str,
+                  'backend'        : str,
+                  'mem_budget'     : float,
+                  'label'          : str}
+
 # MRCI section input keywords and data types
 dftmrci_kword  = {'mult'           : int,
                   'charge'         : int,
@@ -276,7 +315,8 @@ parameterize_kword = {'label'          : str,
 
 # these are the valid computation classes. This is somewhat
 # inartful.
-base_objs    = ['Molecule', 'Rydano', 'Scf', 'Parameterize']
+base_objs    = ['Molecule', 'Rydano', 'Scf', 'Casscf', 'Parameterize']
+scf_objs      = ['Scf', 'Casscf']
 ci_objs      = ['Dftmrci', 'Dftmrci2', 'Mrsftddft']
 postci_objs  = ['Spinorbit']
 si_objs      = ['Transition', 'Overlap', 'Dyson']
@@ -293,6 +333,7 @@ valid_objs   = base_objs + ci_objs + postci_objs + si_objs + opt_objs
 kwords = {'Molecule'     : molecule_kword,
           'Rydano'       : rydano_kword,
           'Parameterize' : parameterize_kword,
+          'Casscf'       : casscf_kword,
           'Scf'          : scf_kword,
           'Dftmrci'      : dftmrci_kword,
           'Dftmrci2'     : dftmrci2_kword,
