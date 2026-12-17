@@ -77,6 +77,9 @@ class Dftmrci2(cimethod.Cimethod):
         self.mrci_wfn            = None
         # reference space energies
         self.ref_ener            = None
+        # reference space energies including the buffer roots, per
+        # irrep; NaN past the roots bitci actually found
+        self.ref_ener_buffer     = None
         # Q-space norm file numbers
         self.qunits              = None
         # damped strong perturbers file numbers
@@ -358,10 +361,18 @@ class Dftmrci2(cimethod.Cimethod):
             # print the moments
             self.print_moments()
 
+        # reference space energies of the target *and* buffer roots.
+        # ref_ener holds the targets only, and has to: its maximum sets
+        # the MRCI configuration cutoff. Pbdd needs to see past the last
+        # target to keep a near-degenerate pair from being split by the
+        # edge of the root window, and the buffer roots are only on
+        # bitci's scratch, which is gone once the library is finalized.
+        self.ref_ener_buffer = ref_diag.buffer_energies(self)
+
         # Finalize the bitCI library
         bitci_init.finalize()
-        
-        return True 
+
+        return True
 
     #
     def sanity_check(self, scf, guess):

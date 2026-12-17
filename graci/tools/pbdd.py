@@ -30,6 +30,12 @@ import graci.utils.timing as timing
 import graci.utils.constants as constants
 import graci.interfaces.overlap.overlap as overlap
 
+# state irrep of a C1 root that corresponds to none of the reference
+# states. The C1 roots are only a basis for the symmetric states, so
+# roots that carry none of them are expected, and they are given this
+# rather than a guess. Matches bddpy.fitting.masks.UNSPECIFIED.
+UNSPECIFIED = -1
+
 
 #
 def load_bddpy():
@@ -210,6 +216,27 @@ class Pbdd:
         # ambiguous and the run stops rather than guessing.
         self.map_thresh          = 0.5
 
+        # C1 root coverage of the reference states (generate only). The
+        # symmetric reference states are the ground truth; the C1 roots
+        # are a basis they are expanded in, so the number of C1 roots is
+        # raised until every reference state is represented in it. See
+        # _c1_reference.
+        #
+        # least summed overlap, sum_j |<ref_i|C1_j>|^2, at which a
+        # reference state counts as represented by the C1 roots. Below
+        # the ideal 1 because the overlaps are taken between wave
+        # functions truncated to map_norm_thresh.
+        self.cover_thresh        = 0.8
+
+        # largest spacing, in Hartree, between the last C1 root kept and
+        # the first one left out before the pair is treated as
+        # near-degenerate and the window widened to keep both
+        self.degen_tol           = 1e-3
+
+        # most C1 roots the coverage search may ask for. None means twice
+        # the number of reference states.
+        self.max_c1_roots        = None
+
         # cut generation (hessian_file mode only)
         self.cut_scheme          = '1mode'
         self.stepsize            = 0.5
@@ -270,6 +297,14 @@ class Pbdd:
 
         # state symmetries, taken from the reference calculation
         self.state_syms          = None
+
+        # the C1 root count every chain carries, and the number of buffer
+        # roots its calculations use, both fixed by the generate job and
+        # carried in its checkpoint so that every cut walks the same C1
+        # calculation the head was made with. None for a cut without an
+        # origin, which takes both from its own input.
+        self.nstates_c1          = None
+        self.nbuffer_c1          = None
 
         # energies at the reference geometry, taken from point 0 of the
         # first chain rather than from the reference calculation itself.
@@ -613,16 +648,10 @@ class Pbdd:
         return
 
     #
-    def _map_state_symmetries(self, ref_obj, pt0_ci):
+    def _reference_overlaps(self, ref_obj, pt0_ci):
         """
-        Assign each state of a chain the irrep of the reference states it
-        overlaps with.
-
-        Point 0 of a chain sits at the reference geometry, so the overlap
-        between the two is close to a permutation matrix and the
-        assignment is unambiguous wherever the states are distinguishable
-        at all. Energy ordering would do the same job everywhere except
-        for near-degenerate states, which is exactly where it fails.
+        Overlaps between the reference states and the states of a C1
+        calculation at the reference geometry.
 
         Done one reference irrep at a time. Nothing below overlap() knows
         about symmetry -- overlap_c takes raw determinant bit strings,
@@ -637,20 +666,16 @@ class Pbdd:
         and not.
 
         Returns:
-          (irreps, smin) -- the irrep of each chain state, and the
-          smallest irrep weight any assignment relied on
+          {irrep: (nref_irrep, npt0) overlap matrix}, bra = reference
         """
 
         npt0 = pt0_ci.vec_det['adiabatic'][0].shape[1]
-        nirr = ref_obj.n_irrep()
 
         # MO overlaps between the two calculations, bra = the reference
         smo = pt0_ci.scf.mo_overlaps(ref_obj.scf)[:ref_obj.nmo,
                                                  :pt0_ci.nmo]
 
-        # how much of each chain state sits in each reference irrep
-        weight = np.zeros((nirr, npt0), dtype=float)
-
+        blocks = {}
         for irrep in ref_obj.irreps_nonzero():
 
             view = IrrepView(ref_obj, irrep)
@@ -662,18 +687,87 @@ class Pbdd:
             Sij = overlap.overlap(view, pt0_ci, smo, pairs, 0,
                                   self.map_norm_thresh,
                                   self.map_det_thresh, False)
-            Sij = np.reshape(Sij, (nref, npt0))
+            blocks[irrep] = np.reshape(Sij, (nref, npt0))
 
+        return blocks
+
+    #
+    def _coverage(self, ref_obj, pt0_ci, blocks):
+        """
+        How well the C1 roots represent each reference state.
+
+        The reference states are the ground truth and the C1 roots a basis
+        for them, so what matters is the projection of each reference
+        state onto the span of the C1 roots, sum_j |<ref_i|C1_j>|^2. It
+        does not care how the C1 calculation mixed near-degenerate
+        states, or that some C1 roots carry no reference state at all.
+
+        Returns:
+          list over the reference states, in (irrep, root) order, of
+          (irrep, root, coverage, best C1 root, energy deviation from that
+          root in Hartree)
+        """
+
+        rows = []
+        for irrep in sorted(blocks):
+            S2 = blocks[irrep]**2
+            for i in range(S2.shape[0]):
+                j   = int(np.argmax(S2[i]))
+                dev = float(pt0_ci.energies_sym[0][j] -
+                            ref_obj.energies_sym[irrep][i])
+                rows.append((irrep, i, float(S2[i].sum()), j, dev))
+
+        return rows
+
+    #
+    def _map_state_symmetries(self, ref_obj, pt0_ci, blocks=None):
+        """
+        Assign each state of a chain the irrep of the reference states it
+        overlaps with.
+
+        Point 0 of a chain sits at the reference geometry, so the overlap
+        between the two is close to a permutation matrix and the
+        assignment is unambiguous wherever the states are distinguishable
+        at all. Energy ordering would do the same job everywhere except
+        for near-degenerate states, which is exactly where it fails.
+
+        A C1 root that carries little of *any* reference state is not an
+        error: the C1 roots are a basis for the reference states, and when
+        more of them are needed than there are reference states, some
+        hold states the reference did not ask for. Those are labelled
+        UNSPECIFIED. What remains an error is a root with substantial
+        reference character that no single irrep accounts for.
+
+        Arguments:
+          blocks: overlaps from _reference_overlaps, if already computed
+
+        Returns:
+          (irreps, smin) -- the irrep of each chain state, UNSPECIFIED
+          where it holds no reference state, and the smallest irrep
+          weight any assignment relied on
+        """
+
+        if blocks is None:
+            blocks = self._reference_overlaps(ref_obj, pt0_ci)
+
+        npt0 = pt0_ci.vec_det['adiabatic'][0].shape[1]
+        nirr = ref_obj.n_irrep()
+
+        # how much of each chain state sits in each reference irrep
+        weight = np.zeros((nirr, npt0), dtype=float)
+        for irrep, Sij in blocks.items():
             weight[irrep] = np.sum(Sij**2, axis=0)
 
         irreps = np.argmax(weight, axis=0)
         best   = weight[irreps, np.arange(npt0)]
+        total  = weight.sum(axis=0)
 
         # an assignment is only called when most of the state's character
         # sits in one irrep. Truncating this hard is safe precisely
         # because a threshold too loose to decide announces itself here
         # rather than quietly mislabelling a state.
-        bad = np.where(best < self.map_thresh)[0]
+        unspec = (best < self.map_thresh) & (total < self.map_thresh)
+        bad    = np.where((best < self.map_thresh) & ~unspec)[0]
 
         if bad.size:
             lines = []
@@ -689,7 +783,12 @@ class Pbdd:
                      '\n Tighten map_norm_thresh (currently '
                      +str(self.map_norm_thresh)+') and try again.')
 
-        return irreps, float(best.min())
+        irreps         = irreps.astype(int)
+        irreps[unspec] = UNSPECIFIED
+        smin           = float(best[~unspec].min()) if np.any(~unspec) \
+                         else 0.
+
+        return irreps, smin
 
     #
     def _check_reference_energies(self, ref_obj, ci, stem):
@@ -785,6 +884,41 @@ class Pbdd:
         return dev
 
     #
+    def _check_cut_roots(self, ref_obj):
+        """
+        Confirm a seeded cut's input asks for the C1 calculation its
+        origin was made with.
+
+        The generate job may need more C1 roots than there are reference
+        states, and sets the buffer to the reference's total; a cut input
+        copied from an older template would ask for neither, and its q0
+        calculation would then fail the comparison with the head for a
+        reason the energies alone do not reveal.
+        """
+
+        nsta = int(np.sum(ref_obj.nstates))
+        want = []
+
+        if self.nstates_c1 is not None and nsta != int(self.nstates_c1):
+            want.append('nstates = ['+str(int(self.nstates_c1))+'] '
+                        '(this input has '+str(nsta)+')')
+
+        if self.nbuffer_c1 is not None:
+            have = self._ref_nbuffer(ref_obj)
+            if have != int(self.nbuffer_c1):
+                want.append('nbuffer = ['+str(int(self.nbuffer_c1))+'] '
+                            '(this input has '+str(have)+')')
+
+        if want:
+            sys.exit('\n ERROR: Pbdd, label = '+str(self.label)+
+                     '\n this cut\'s CI section does not ask for the C1 '
+                     'calculation its origin\n '+str(self.origin)+
+                     ' was made with. Set\n   '+'\n   '.join(want)+
+                     '\n in the CI section of the cut input.')
+
+        return
+
+    #
     def _release_wavefunctions(self, ci):
         """
         Drop a geometry's determinant expansions once nothing further in
@@ -869,7 +1003,8 @@ class Pbdd:
 
     #
     def _run_point(self, ref_obj, coords, label, prev_scf=None,
-                  prev_ci=None, diabatic=True, inherit_ras=False):
+                  prev_ci=None, diabatic=True, inherit_ras=False,
+                  mol_scf=None):
         """
         Run one geometry of a chain.
 
@@ -885,14 +1020,25 @@ class Pbdd:
           prev_scf: the previous point's Scf object, or None at the head
           prev_ci:  the previous point's CI object, or None at the head
           diabatic: whether to diabatise against prev_ci
+          mol_scf:  (mol, scf) already converged at these coordinates,
+                    reused rather than recomputed -- the generate job
+                    repeats the C1 reference with more roots at a fixed
+                    geometry
 
         Returns:
           (mol, scf, ci)
         """
 
-        nsta    = int(np.sum(ref_obj.nstates))
+        nsta    = self._chain_nstates(ref_obj)
         ref_scf = ref_obj.scf
         ref_mol = ref_scf.mol
+
+        if mol_scf is not None:
+            mol, scf = mol_scf
+            return (mol, scf) + (self._run_point_ci(ref_obj, scf, label,
+                                                    nsta, prev_ci,
+                                                    diabatic,
+                                                    inherit_ras),)
 
         # geometry: symmetry is switched off along a chain, since a
         # displacement generally breaks it
@@ -916,11 +1062,52 @@ class Pbdd:
             sys.exit('\n ERROR: Pbdd, label = '+str(self.label)+
                      '\n scf did not converge at point '+str(label))
 
+        ci = self._run_point_ci(ref_obj, scf, label, nsta, prev_ci,
+                                diabatic, inherit_ras)
+
+        return mol, scf, ci
+
+    #
+    def _chain_nstates(self, ref_obj):
+        """the number of C1 roots a chain carries"""
+
+        if self.nstates_c1 is not None:
+            return int(self.nstates_c1)
+
+        return int(np.sum(ref_obj.nstates))
+
+    #
+    def _ref_nbuffer(self, ref_obj):
+        """
+        The total number of buffer roots the reference calculation used,
+        over the irreps that hold states.
+
+        nbuffer is per irrep, ten each by default, so a C1 calculation
+        left at its default carries a quarter of the buffer of a C2h one
+        with the same states. The buffer enters the GVVPT2 model space,
+        so the two then differ in more than symmetry.
+        """
+
+        irreps = [irr for irr in range(ref_obj.n_irrep())
+                  if ref_obj.n_states_sym(irr) > 0]
+
+        if len(ref_obj.nbuffer) == 0:
+            return 10 * len(irreps)
+
+        return int(sum(int(ref_obj.nbuffer[irr]) for irr in irreps))
+
+    #
+    def _run_point_ci(self, ref_obj, scf, label, nsta, prev_ci, diabatic,
+                      inherit_ras):
+        """the CI part of _run_point"""
+
         # ci: the state space is flattened, since the chain runs in C1
         ci = ref_obj.copy()
         ci.label       = label
         ci.scf_label   = label
         ci.nstates     = np.array([nsta], dtype=int)
+        if self.nbuffer_c1 is not None:
+            ci.nbuffer = np.array([int(self.nbuffer_c1)], dtype=int)
         ci.save_wf     = True
         ci.adt_type    = self.adt_type
         ci.norm_thresh = self.norm_thresh
@@ -963,7 +1150,7 @@ class Pbdd:
 
         ci.run(scf, prev_ci, mo_ints=eri_mo)
 
-        return mol, scf, ci
+        return ci
 
     #
     def _chain_overlap(self, prev_ci, cur_ci):
@@ -1065,7 +1252,7 @@ class Pbdd:
         import graci.io.chkpt as chkpt
 
         npoints = coords.shape[0]
-        nsta    = int(np.sum(ref_obj.nstates))
+        nsta    = self._chain_nstates(ref_obj)
 
         ref_scf = ref_obj.scf
         ref_mol = ref_scf.mol
@@ -1191,6 +1378,12 @@ class Pbdd:
         self.q0_ener     = source.q0_ener
         self.state_syms  = source.state_syms
         self.ref_confs   = getattr(source, 'ref_confs', {})
+
+        # an origin written before the C1 root count could exceed the
+        # number of reference states carries neither; its chains ran with
+        # the reference total and the cut input's own buffer
+        self.nstates_c1  = getattr(source, 'nstates_c1', None)
+        self.nbuffer_c1  = getattr(source, 'nbuffer_c1', None)
         self.ref_source  = os.path.abspath(path)
 
         name = 'Dftmrci2.'+str(source.label)+'_q0'
@@ -1432,6 +1625,12 @@ class Pbdd:
                          'so this cut cannot propagate from that '
                          'reference.')
 
+            # The cut input's own calculation is compared with the head
+            # below, so it has to be the same C1 calculation: the root
+            # count and buffer the generate job settled on, not the
+            # reference's
+            self._check_cut_roots(ref_obj)
+
             # The geometry check above confirms the same nuclei; this one
             # confirms the same electronic structure. The driver has
             # already run this input's CI section at coords[0], so the
@@ -1493,18 +1692,15 @@ class Pbdd:
 
         # the C1 reference: the head every chain propagates from
         coords = system.coords_angstrom
-        _, _, c1_ci = self._run_point(ref_obj, coords, str(self.label)+'_q0',
-                                     diabatic=False, inherit_ras=True)
-
-        dev = self._check_reference_energies(ref_obj, c1_ci, 'q0')
-        self.refcheck['q0'] = dev
-        output.print_pbdd_refcheck('q0', dev, self.ener_tol)
+        c1_ci, blocks = self._c1_reference(ref_obj, coords,
+                                           system.frame.group)
 
         self.q0_ener = np.asarray(c1_ci.energies).reshape(-1).copy()
 
         if ref_obj.n_irrep() > 1:
             self.state_syms, smin = self._map_state_symmetries(ref_obj,
-                                                              c1_ci)
+                                                              c1_ci,
+                                                              blocks)
             output.print_pbdd_state_syms(self.state_syms,
                                          ref_obj.scf.mol.irreplbl, smin)
 
@@ -1537,6 +1733,171 @@ class Pbdd:
         output.print_pbdd_generated(written, self.geom_dir)
 
         return system
+
+    #
+    def _c1_reference(self, ref_obj, coords, group):
+        """
+        Run the C1 reference with enough roots to represent every
+        reference state.
+
+        The symmetric reference states are the ground truth, and the C1
+        roots are a basis they are expanded in. The lowest M roots of a
+        C1 calculation need not be the M states asked for per irrep:
+        DFT/MRCI selects its reference space iteratively, and once that
+        space is refined a state from an irrep the reference did not ask
+        for can drop below one it did. The C1 calculation then targets
+        different states, its MRCI cutoff (set by the highest target)
+        moves, and every energy shifts with it.
+
+        So the root count starts at the number of reference states and is
+        raised, by the number of reference states not yet represented,
+        until each one is: sum_j |<ref_i|C1_j>|^2 >= cover_thresh. The
+        window is widened further wherever its edge would split a
+        near-degenerate pair. C1 roots that carry no reference state are
+        expected, and are labelled UNSPECIFIED by the symmetry mapping.
+
+        The SCF is converged once and reused; only the CI is repeated.
+
+        Returns:
+          (c1_ci, blocks) -- the C1 reference CI object and its overlaps
+          with the reference states
+        """
+
+        nref  = int(np.sum(ref_obj.nstates))
+        nmax  = 2 * nref if self.max_c1_roots is None \
+                else int(self.max_c1_roots)
+        label = str(self.label)+'_q0'
+
+        # the buffer is per irrep, so a C1 calculation left at its
+        # default would carry a fraction of the reference's
+        self.nbuffer_c1 = self._ref_nbuffer(ref_obj)
+
+        nroots  = nref
+        mol_scf = None
+        c1_ci   = None
+        before  = None
+
+        while True:
+
+            # a previous attempt's scratch is reused under the same label
+            if c1_ci is not None:
+                self._release_wavefunctions(c1_ci)
+
+            self.nstates_c1 = nroots
+            mol, scf, c1_ci = self._run_point(ref_obj, coords, label,
+                                              diabatic=False,
+                                              inherit_ras=True,
+                                              mol_scf=mol_scf)
+            mol_scf = (mol, scf)
+
+            blocks   = self._reference_overlaps(ref_obj, c1_ci)
+            coverage = self._coverage(ref_obj, c1_ci, blocks)
+            missing  = [row for row in coverage
+                        if row[2] < self.cover_thresh]
+
+            nnext = self._complete_pairs(c1_ci, nroots + len(missing))
+
+            output.print_pbdd_coverage(nroots, nref, coverage,
+                                       ref_obj.scf.mol.irreplbl,
+                                       self.cover_thresh, nnext)
+
+            if nnext == nroots:
+                break
+
+            # Coverage is measured between truncated wave functions, so it
+            # levels off below 1. A state that is mostly present (more
+            # than map_thresh of it) but stuck just under cover_thresh is
+            # not helped by more roots, and chasing it would run to
+            # max_c1_roots for nothing: stop once a pass represents none
+            # of the missing states any better than the last did. A state
+            # that is largely absent is not judged this way -- it can take
+            # more than one widening to bring in.
+            now = {(row[0], row[1]): row[2] for row in missing}
+            if before is not None and set(now) <= set(before) and \
+                    all(now[key] >= self.map_thresh and
+                        now[key] < before[key] + 0.01 for key in now):
+                lines = ['   %3d %-4s  coverage %.3f'
+                         % (key[1]+1, ref_obj.scf.mol.irreplbl[key[0]],
+                            now[key]) for key in sorted(now)]
+                sys.exit('\n ERROR: Pbdd, label = '+str(self.label)+
+                         '\n adding C1 roots no longer improves the '
+                         'coverage of these reference states:\n'
+                         +'\n'.join(lines)+
+                         '\n Coverage is measured between wave functions '
+                         'truncated to map_norm_thresh = '
+                         +str(self.map_norm_thresh)+
+                         ', so it levels off below 1.\n If these values '
+                         'are close to cover_thresh = '
+                         +str(self.cover_thresh)+', lower it.')
+            before = now
+
+            if nnext > nmax:
+                lines = ['   %3d %-4s  coverage %.3f'
+                         % (row[1]+1, ref_obj.scf.mol.irreplbl[row[0]],
+                            row[2]) for row in missing]
+                sys.exit('\n ERROR: Pbdd, label = '+str(self.label)+
+                         '\n '+str(nroots)+' C1 roots do not represent '
+                         'the '+str(nref)+' reference states, and the '
+                         'next attempt\n would need '+str(nnext)+
+                         ', past max_c1_roots = '+str(nmax)+
+                         '.\n Reference states not yet represented:\n'
+                         +'\n'.join(lines))
+
+            nroots = nnext
+
+        # agreement in energy is reported, not required: the C1 and
+        # symmetric calculations select their reference spaces
+        # differently, and raising the root count raises the C1 MRCI
+        # cutoff above the reference's
+        dev = max(abs(row[4]) for row in coverage)
+        self.refcheck['q0'] = dev
+        output.print_pbdd_refcheck('q0', dev, self.ener_tol)
+
+        # the MRCI cutoff of each calculation is set by its highest
+        # target root in the reference space; the usual reason the two
+        # disagree in energy is that these differ
+        def cutoff(ci):
+            ener = np.asarray(ci.ref_ener, dtype=float)
+            return float(ener[ener != 0.].max())
+
+        output.print_pbdd_c1_roots(nroots, nref, group, self.nbuffer_c1,
+                                   dev, self.ener_tol,
+                                   cutoff(ref_obj), cutoff(c1_ci))
+
+        return c1_ci, blocks
+
+    #
+    def _complete_pairs(self, ci, nroots):
+        """
+        Widen a root window whose edge falls inside a near-degenerate
+        pair.
+
+        A C1 calculation mixes near-degenerate states arbitrarily, so
+        keeping one member of a pair and not the other leaves the window
+        holding an arbitrary half of it. The reference space energies of
+        the buffer roots show what lies just past the edge.
+
+        Arguments:
+          ci:     the last C1 calculation, for its buffer root energies
+          nroots: the proposed root count
+
+        Returns:
+          the root count, widened as needed
+        """
+
+        ener = getattr(ci, 'ref_ener_buffer', None)
+        if not ener:
+            return nroots
+
+        ener = np.asarray(ener[0], dtype=float)
+
+        # past the last root on file there is nothing to judge by; the
+        # next pass looks again from wherever this one stops
+        while nroots < ener.size and np.isfinite(ener[nroots]) and \
+                ener[nroots] - ener[nroots-1] < self.degen_tol:
+            nroots += 1
+
+        return nroots
 
     #
     def _cut_filename(self, cut):

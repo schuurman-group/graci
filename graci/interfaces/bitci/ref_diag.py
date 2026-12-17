@@ -197,6 +197,46 @@ def n_extra(ci_method):
 
     return nextra
 
+def buffer_energies(ci_method):
+    """
+    Reference space energies of the target roots and the buffer roots
+    above them, for every irrep.
+
+    The reference space diagonalisation solves for nroots + nextra
+    roots, but only the first nroots are retrieved into ref_ener. This
+    reads the rest off the same eigenpair file, so it has to be called
+    before the bitci library is finalized.
+
+    Returns:
+      list over irreps of 1D arrays of length nroots + nextra; entries
+      past the roots actually found (a reference space smaller than the
+      request) are NaN
+    """
+
+    nirr   = ci_method.n_irrep()
+    units  = ci_method.ref_wfn.ci_units['adiabatic']
+    out    = []
+
+    for irrep in range(nirr):
+
+        nroots = ci_method.n_states_sym(irrep)
+        if nroots == 0 or units is None:
+            out.append(np.zeros(0, dtype=float))
+            continue
+
+        n    = nroots + int(ci_method.nextra['max'][irrep])
+        ener = np.zeros(n, dtype=float)
+        args = (units[irrep], n, ener,
+                np.array([i+1 for i in range(n)], dtype=int))
+        ener = np.array(libs.lib_func('retrieve_some_energies', args),
+                        dtype=float).reshape(-1)
+
+        # retrieve_some_energies leaves unfilled whatever is not on file
+        ener[ener == 0.] = np.nan
+        out.append(ener)
+
+    return out
+
 @timing.timed
 def diag_follow(ci_method, ci_method0):
     """

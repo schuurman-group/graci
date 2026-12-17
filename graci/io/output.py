@@ -456,8 +456,8 @@ def print_moments(states, irr, momts):
                                       q_tens[1,1], q_tens[1,2],
                                       q_tens[2,2], q2))
 
-    outfile.write('\n')
-    outfile.flush()
+        outfile.write('\n')
+        outfile.flush()
             
     return
 
@@ -676,8 +676,93 @@ def print_pbdd_state_syms(irreps, irreplbl, smin):
         outfile.write('   state   symmetry\n')
         outfile.write(' '+'-'*20+'\n')
         for i in range(len(irreps)):
-            outfile.write('   %4d    %s\n' % (i+1, irreplbl[irreps[i]]))
+            # a negative irrep is a C1 root holding none of the reference
+            # states (pbdd.UNSPECIFIED); indexing irreplbl with it would
+            # quietly print the last irrep's label
+            lbl = irreplbl[irreps[i]] if irreps[i] >= 0 \
+                  else 'unspecified'
+            outfile.write('   %4d    %s\n' % (i+1, lbl))
         outfile.write('\n')
+        outfile.flush()
+
+    return
+
+def print_pbdd_coverage(nroots, nref, coverage, irreplbl, thresh, nnext):
+    """report how well one attempt's C1 roots represent the reference
+       states
+
+       coverage is a list of (irrep, root, coverage, best C1 root,
+       energy deviation) over the reference states
+    """
+
+    with output_file(file_names['out_file'], 'a+') as outfile:
+        outfile.write('\n Coverage of the %d reference states by %d C1 '
+                      'roots (threshold %.3f)\n\n' % (nref, nroots, thresh))
+        outfile.write('   reference   coverage   C1 root   '
+                      'dE (Hartree)\n')
+        outfile.write(' '+'-'*48+'\n')
+        for irrep, root, cov, j, dev in coverage:
+            outfile.write('   %3d %-4s    %7.4f    %5d    %12.2e%s\n'
+                          % (root+1, irreplbl[irrep], cov, j+1, dev,
+                             '   *' if cov < thresh else ''))
+        nmiss = sum(1 for row in coverage if row[2] < thresh)
+        if nnext == nroots:
+            outfile.write('\n every reference state is represented\n')
+        else:
+            outfile.write('\n %d reference state(s) not represented; '
+                          'retrying with %d C1 roots\n' % (nmiss, nnext))
+        outfile.flush()
+
+    return
+
+def print_pbdd_c1_roots(nroots, nref, group, nbuffer, dev, tol,
+                        cut_ref, cut_c1):
+    """report the C1 root count the coverage search settled on, and
+       explain an energy mismatch between the reference states and their
+       C1 counterparts
+
+       cut_ref, cut_c1: the highest target reference space energy of the
+       symmetric and C1 calculations (Hartree), which set their MRCI
+       configuration cutoffs
+    """
+
+    with output_file(file_names['out_file'], 'a+') as outfile:
+        outfile.write('\n %d C1 roots are required to produce the '
+                      'requested %d roots in %s symmetry at q0\n'
+                      % (nroots, nref, str(group)))
+        outfile.write(' (C1 buffer roots: %d, the reference\'s total)\n'
+                      % (nbuffer))
+        if nroots > nref:
+            outfile.write(' Every chain carries %d states, %d of them '
+                          'outside the requested set.\n'
+                          ' Cut inputs need nstates = [%d] and '
+                          'nbuffer = [%d] in their CI section.\n'
+                          % (nroots, nroots - nref, nroots, nbuffer))
+        if dev > tol:
+            outfile.write(
+                '\n WARNING: every requested state is present in the C1 '
+                'calculation, but at least one\n'
+                ' differs from its C1 counterpart by %.2e Hartree '
+                '(tolerance %.1e).\n'
+                ' The likely cause is the MRCI configuration cutoff, '
+                'which DFT/MRCI sets from the\n'
+                ' highest target root of the reference space:\n'
+                '   %s reference: %.6f Hartree\n'
+                '   C1 q0       : %.6f Hartree  (%+.2e)\n'
+                ' The symmetric calculation takes the lowest roots of '
+                'each irrep, the C1 one the\n'
+                ' lowest roots overall. Unless the per-irrep nstates '
+                'together make up a contiguous\n'
+                ' set of the lowest states, the two target different '
+                'reference spaces, their\n'
+                ' configuration spaces differ, and so do their '
+                'energies. The chains are consistent\n'
+                ' with the C1 calculation; if the reference energies '
+                'matter, choose nstates per\n'
+                ' irrep so that the requested states are the lowest '
+                'ones overall.\n'
+                % (dev, tol, str(group), cut_ref, cut_c1,
+                   cut_c1 - cut_ref))
         outfile.flush()
 
     return
