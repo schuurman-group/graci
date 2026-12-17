@@ -55,9 +55,9 @@ class Casscf:
         self.highspin_guess      = False ## For 3D transition metal
         self.ncas                = 0     # number of active electrons
         self.fix_spin            = True
-        #self.nelecas             = (0,0) # active alpha/beta electrons
-        self.nelecas_a            = 0
-        self.nelecas_b            = 0
+        self.nelecas             = [0,0] # active alpha/beta electrons
+        #self.nelecas_a            = 0
+        #self.nelecas_b            = 0
         ## Other
         self.conv_tol_grad  = None
         self.mol_label      = 'default'
@@ -384,16 +384,26 @@ class Casscf:
             mol_guess = pymol.copy()
             mol_guess.spin = spin + 4
             mf_guess = scf.ROHF(mol_guess)
-            mf_guess.max_cycle = 100
-            mf_guess.conv_tol = 1e-07
-            mf_guess.run()
+            #mf_guess.max_cycle = 100
+            #mf_guess.conv_tol = 1e-07
+            #mf_guess.run()
         else:
             mol_guess = pymol.copy()
-            mf_guess = mf.run()
+            mf_guess = mf #.run()
+        mf_guess.max_cycle = 100
+        mf_guess.conv_tol = 1e-07
+        # Other settings
+        if self.mol.use_df:
+            mf_guess.density_fit(auxbasis = self.mol.ri_basis)
+        if self.diag_method.lower() == 'soscf':
+            mf_guess = mf_guess.newton()
+        mf_guess.run()
 
         #2. Set up State-Averaging
-        nelecas = (self.nelecas_a, self.nelecas_b)
+        #nelecas = (self.nelecas_a, self.nelecas_b)
+        nelecas = self.nelecas
         mc = mcscf.CASSCF(mf_guess, self.ncas, nelecas)
+        #mc = mf.CASSCF(self.ncas, nelecas)
         mc.canonicalization = True # need this to get MO energies
         # lock pure spin state
         mc.fcisolver = fci.direct_spin1.FCI(pymol)

@@ -98,7 +98,7 @@ def extract_keywords(fname):
 def extract_trans(fnames):
 
     t_ener  = {}
-    t_xc   = {}    
+    t_xc   = {}
     t_color = {}
     t_shft  = {}
 
@@ -117,10 +117,10 @@ def extract_trans(fnames):
                  # get the list of ket states
                  ket_st = obj.get_states('ket')
                  bra_st = obj.get_states('bra')
+                 eners = []
+                 xc   = []
 
                  for iket in range(len(ket_st)):
-                     eners = []
-                     xc   = []
 
                      for ibra in range(len(bra_st)):
                          indx = obj.trans_list.index([bra_st[ibra],
@@ -139,9 +139,9 @@ def extract_trans(fnames):
                                  xc.append(obj.dyson_norms[indx])
 
                  t_ener[kwords['labels'][sec_ind]] = np.asarray(eners, dtype=float)
-                 t_xc[kwords['labels'][sec_ind]]   = np.asarray(xc, dtype=float) 
-                 t_color[kwords['labels'][sec_ind]]= colors[kwords['color'][sec_ind]]            
-                 t_shft[kwords['labels'][sec_ind]] = kwords['yshift'][i]
+                 t_xc[kwords['labels'][sec_ind]]   = np.asarray(xc, dtype=float)
+                 t_color[kwords['labels'][sec_ind]]= colors[kwords['color'][sec_ind]]
+                 t_shft[kwords['labels'][sec_ind]] = kwords['yshift'][sec_ind]
 
     return t_ener, t_xc, t_color, t_shft
 
