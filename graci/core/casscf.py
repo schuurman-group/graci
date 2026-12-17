@@ -218,7 +218,7 @@ class Casscf:
             # total energy
             self.energy    =  scf_pyscf.e_tot
             # extract orbitals, occupations and energies
-            self.orbs      = scf_pyscf.mo_coeff
+            self.orbs      = self.phase_convention(scf_pyscf.mo_coeff)
             # orb_occ are the MO occupation numbers
             nat_occ = scf_pyscf.cas_natorb(verbose=0)[2]
             occ = np.zeros(nat_occ.shape)
@@ -384,14 +384,16 @@ class Casscf:
             mol_guess = pymol.copy()
             mol_guess.spin = spin + 4
             mf_guess = scf.ROHF(mol_guess)
+            mf_guess.diis_start_cycle = 5
+            mf_guess.level_shift = 0.5
             #mf_guess.max_cycle = 100
             #mf_guess.conv_tol = 1e-07
             #mf_guess.run()
         else:
             mol_guess = pymol.copy()
             mf_guess = mf #.run()
-        mf_guess.max_cycle = 100
-        mf_guess.conv_tol = 1e-07
+        mf_guess.max_cycle = 150
+        mf_guess.conv_tol = 1e-09
         # Other settings
         if self.mol.use_df:
             mf_guess.density_fit(auxbasis = self.mol.ri_basis)
