@@ -181,6 +181,9 @@ subroutine redmat_mrci((irrepB,irrepK,nrootsB,nrootsK,npairs,iroots,&
 
   ! Read in the eigenvectors
   call read_some_eigenpairs(vecscrB,vecB,enerB,cfgB%csfdim,nvecB,ireadB)
+
+  ! Put the coefficients into the CSF order of the merged confs
+  call permute_vecs(vecB,csfmapB,cfgB%csfdim,nvecB)
   
 !----------------------------------------------------------------------
 ! Read in the ket eigenvectors
@@ -203,6 +206,9 @@ subroutine redmat_mrci((irrepB,irrepK,nrootsB,nrootsK,npairs,iroots,&
 
   ! Read in the eigenvectors
   call read_some_eigenpairs(vecscrK,vecK,enerK,cfgK%csfdim,nvecK,ireadK)
+
+  ! Put the coefficients into the CSF order of the merged confs
+  call permute_vecs(vecK,csfmapK,cfgK%csfdim,nvecK)
 
 !----------------------------------------------------------------------
 ! Compute the triplet TDMs

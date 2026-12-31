@@ -34,6 +34,7 @@ contains
     use constants
     use bitglobal
     use conftype
+    use merge, only: confmapB,confmapK
     use iomod
     use timing
     use utils
@@ -106,9 +107,11 @@ contains
        
        ! Bra
        call read_averageii(aviiscrB,cfgB%confdim,averageiiB)
+       averageiiB=averageiiB(confmapB)
        
        ! Ket
        call read_averageii(aviiscrK,cfgK%confdim,averageiiK)
+       averageiiK=averageiiK(confmapK)
 
     endif
     
