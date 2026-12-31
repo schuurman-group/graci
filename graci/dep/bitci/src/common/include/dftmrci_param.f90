@@ -10,7 +10,7 @@ module hparam
   save
 
   ! Number of Hamiltonians implemented
-  integer(is), parameter :: nham=16
+  integer(is), parameter :: nham=17
 
   ! Hamiltonian labels
   character(len=20), parameter, dimension(nham) :: hlbl= &
@@ -29,7 +29,8 @@ module hparam
         'cvs-qe8             ', &
         'cvs-test            ', &
         'r2026               ', &
-        'cvs-r2026           ']
+        'cvs-r2026           ', &
+        'cvs-qe12            ']
 
   ! Hamiltonian integer label
   integer(is)           :: ihamiltonian
@@ -172,6 +173,20 @@ module hparam
        0.560644d0, &  ! pJ_cv
        0.252259d0]    ! pF_cv
   
+!----------------------------------------------------------------------
+! CVS-QE12 Hamiltonian
+! Same form as CVS-QE8, but with n=12 in the off-diagonal damping
+!----------------------------------------------------------------------
+  ! delta E_sel = 1.0
+  real(dp), parameter, dimension(7) :: cvs_qe12= &
+       [0.425815d0, & ! pJ_vv
+       0.254799d0, &  ! pF_vv
+       0.529467d0, &  ! p1
+       2.302585d0, &  ! p2
+       12.0d0, &      ! n
+       0.564040d0, &  ! pJ_cv
+       0.254799d0]    ! pF_cv
+
   real(dp), parameter, dimension(6) :: cvs_test= &
        [0.425623d0, & ! pJ_vv
        0.252259d0, &  ! pF
@@ -379,6 +394,14 @@ contains
        nhpar=7
        allocate(hpar(nhpar))
        hpar=cvs_r2026
+       desel=1.0d0
+
+    case(17)
+       ! CVS-QE12
+       ldftmrci=.true.
+       nhpar=7
+       allocate(hpar(nhpar))
+       hpar=cvs_qe12
        desel=1.0d0
 
     case default

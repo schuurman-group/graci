@@ -63,8 +63,8 @@ contains
        call hii_dftmrci_heil(harr,nsp,Dw,ndiff,nopen,m2c,sop,socc,&
             nsocc,nbefore)
 
-    case(13,14)
-       ! CVS-QE8 parameterisation
+    case(13,14,17)
+       ! CVS-QE8 and CVS-QE12 parameterisations
        call hii_dftmrci_cvsqe8(harr,nsp,Dw,ndiff,nopen,m2c,sop,socc,&
             nsocc,nbefore)
 
@@ -134,8 +134,8 @@ contains
        ! R2022 parameterisation
        damp=damping_r2022(bav,kav)
        
-    case(11:14)
-       ! QE8 parameterisations
+    case(11:14,17)
+       ! QE8 and CVS-QE12 parameterisations
        damp=damping_qe8(bav,kav)
 
     case(15:16)
@@ -227,8 +227,8 @@ contains
        call hij_same_dftmrci_r2022(hij,nsp,Dw,ndiff,sop,socc,nsocc,&
             nbefore,m2c)
        
-    case(13)
-       ! CVS-QE8 parameterisation
+    case(13,17)
+       ! CVS-QE8 and CVS-QE12 parameterisations
        call hij_same_dftmrci_cvsqe8(hij,nsp,sop,socc,nsocc,nbefore,m2c)
        
     case default

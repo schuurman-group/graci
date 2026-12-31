@@ -396,6 +396,9 @@ end subroutine retrieve_filename
   case('cvs-qe8')
      npar=size(cvs_qe8)
 
+  case('cvs-qe12')
+     npar=size(cvs_qe12)
+
   case default
      errmsg='Error in retrieve_nhpar: unrecognised Hamiltonian name'
      call error_control
@@ -533,6 +536,12 @@ subroutine retrieve_hpar(ham1,dim,params)
      npar=size(cvs_qe8)+1
      if (npar > dim) goto 999
      params(1:npar-1)=cvs_qe8
+     params(npar)=1.d0
+
+  case('cvs-qe12')
+     npar=size(cvs_qe12)+1
+     if (npar > dim) goto 999
+     params(1:npar-1)=cvs_qe12
      params(npar)=1.d0
 
   case default

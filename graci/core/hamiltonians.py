@@ -35,6 +35,7 @@ references = {
     'qe8_short'     : 'Unpublished',
     'cvs-qe8'       : 'Unpublished',
     'cvs-qe8_short' : 'Unpublished',
+    'cvs-qe12'      : 'Unpublished',
     'cvs-test'      : 'Unpublished'
     }
 
@@ -57,6 +58,7 @@ pretty = {
     'qe8_short'     : 'QE8,' + desel + ' = 0.8',
     'cvs-qe8'       : 'CVS-QE8,' + desel + ' = 1.0',
     'cvs-qe8_short' : 'CVS-QE8,' + desel + ' = 0.8',
+    'cvs-qe12'      : 'CVS-QE12,' + desel + ' = 1.0',
     'cvs-test'      : 'CVS-TEST,'+ desel + ' = 1.0'
 }
 
@@ -78,5 +80,6 @@ xc_intended = {
     'qe8_short'     : 'QTP17',
     'cvs-qe8'       : 'QTP17',
     'cvs-qe8_short' : 'QTP17',
+    'cvs-qe12'      : 'QTP17',
     'cvs-test'      : 'BHLYP'
 }
