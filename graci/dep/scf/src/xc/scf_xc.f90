@@ -115,14 +115,16 @@ contains
 !######################################################################
 ! xc_eval_pol: spin-polarised evaluation on np points. ra, rb (np,4):
 ! density and its x, y, z derivatives per spin (only column 1 for LDA);
-! w: weights; wa, wb (np,4) potential weights; exc += sum w (ra+rb) exc
+! w: weights; wa, wb (np,4) potential weights; exc += sum w (ra+rb) exc;
+! eq (optional): the energy density (ra+rb) exc per point, unweighted
 !######################################################################
-  subroutine xc_eval_pol(np, ra, rb, w, wa, wb, exc)
+  subroutine xc_eval_pol(np, ra, rb, w, wa, wb, exc, eq)
 
     integer(is), intent(in) :: np
     real(dp), intent(in)    :: ra(np,4), rb(np,4), w(np)
     real(dp), intent(out)   :: wa(np,4), wb(np,4)
     real(dp), intent(inout) :: exc
+    real(dp), intent(out), optional :: eq(np)
 
     real(dp), allocatable :: rho(:,:), sig(:,:), zk(:), vr(:,:), vs(:,:), zt(:), vrt(:,:), vst(:,:)
     integer(is) :: i, g, c
@@ -157,6 +159,11 @@ contains
        wa(g,1) = 0.5_dp*w(g)*vr(1,g)
        wb(g,1) = 0.5_dp*w(g)*vr(2,g)
     enddo
+    if (present(eq)) then
+       do g = 1, np
+          eq(g) = (rho(1,g) + rho(2,g))*zk(g)
+       enddo
+    endif
     if (xc_fam == 2) then
        do c = 2, 4
           do g = 1, np
@@ -174,14 +181,16 @@ contains
 
 !######################################################################
 ! xc_eval_unpol: closed-shell evaluation; r (np,4) total density and its
-! derivatives; wv (np,4) potential weights; exc += sum w r exc
+! derivatives; wv (np,4) potential weights; exc += sum w r exc; eq
+! (optional): the energy density r exc per point, unweighted
 !######################################################################
-  subroutine xc_eval_unpol(np, r, w, wv, exc)
+  subroutine xc_eval_unpol(np, r, w, wv, exc, eq)
 
     integer(is), intent(in) :: np
     real(dp), intent(in)    :: r(np,4), w(np)
     real(dp), intent(out)   :: wv(np,4)
     real(dp), intent(inout) :: exc
+    real(dp), intent(out), optional :: eq(np)
 
     real(dp), allocatable :: rho(:), sig(:), zk(:), vr(:), vs(:), zt(:), vrt(:), vst(:)
     integer(is) :: i, g, c
@@ -212,6 +221,11 @@ contains
        exc = exc + w(g)*rho(g)*zk(g)
        wv(g,1) = 0.5_dp*w(g)*vr(g)
     enddo
+    if (present(eq)) then
+       do g = 1, np
+          eq(g) = rho(g)*zk(g)
+       enddo
+    endif
     if (xc_fam == 2) then
        do c = 2, 4
           do g = 1, np

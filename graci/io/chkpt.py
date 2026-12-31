@@ -24,6 +24,7 @@ import graci.interaction.spinorbit as spinorbit
 import graci.interaction.overlap as overlap
 import graci.interaction.dyson as dyson
 import graci.opt.meciopt as meciopt
+import graci.opt.geomopt as geomopt
 import graci.utils.rydano as rydano
 import graci.io.output as output
 
@@ -142,7 +143,7 @@ def write(graci_obj, file_name=None, file_handle=None,
 
         # if this is a pyscf object, simply save as 'None', this will
         # be regenerated if need be
-        if str(type(obj).__name__) == 'Mole':
+        if isinstance(obj, molecule.gto.Mole):
             obj_grp.attrs[name] = dumps(None)
             continue
 
@@ -272,6 +273,13 @@ def read(grp_name, build_subobj=True, make_mol=True,
     # recursively, may trip up higher levels
     if file_handle is None:
         chkpt.close()
+
+    # a molecule from a checkpoint file keeps the frame it was stored
+    # in (the orbitals stored with it refer to that frame): no move to
+    # the standard orientation, also for files written before there
+    # was one
+    if obj_class == 'Molecule':
+        Chkpt_obj.orient_done = True
 
     # this is a bit of hack -- generate Molecule class if need be
     if make_mol and obj_class == 'Molecule':

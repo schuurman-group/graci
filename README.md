@@ -33,14 +33,82 @@ Note that both are now freely available through the Intel OneAPI suite
 
 (3) ./install_all
 
-install_all builds the Fortran libraries grid, overlap, bitci (bitci,
-bitsi, bitwf), mrsf and scf into $TOPDIR/graci/dep/lib. libgrid builds
+install_all builds the Fortran libraries sym, grid, overlap, bitci (bitci,
+bitsi, bitwf), mrsf and scf into $TOPDIR/graci/dep/lib. libsym holds the
+point-group machinery shared by the other libraries (D2h and its
+subgroups: group tables, images of the atoms and basis functions under
+the operations, projectors onto the irreps, symmetry-unique grid points,
+atom pairs and atom triples);
+it is built first because libscf links it. libgrid builds
 the molecular quadrature grids of every DFT calculation (radial and
 Lebedev grids, pruning, the local Delaunay partition weights of Gill &
 Tsoukalas (default, two neighbour shells) or Becke weights, and their
 nuclear derivatives; $scf keywords grid_level, grid_partition
-(delaunay | becke), grid_step, grid_adjust, grid_shells). libscf links the libxc shipped
-with the installed PySCF.
+(delaunay | becke), grid_step, grid_adjust, grid_shells). libscf links the libxc and
+libcint shipped with the installed PySCF.
+
+## Point-group symmetry and the orientation of the molecule
+With use_sym = True (or sym_grp) in the $molecule section the molecule is
+moved into the standard orientation of its point group before anything
+is computed: the centre of charge goes to the origin and the symmetry
+axes onto the Cartesian axes (D2h, D2, C2v: the three axes become x, y,
+z; C2h, C2, Cs and linear molecules: the one axis is turned onto z by
+the smallest rotation), and the coordinates are made exactly symmetric.
+Non-Abelian point groups are run in their largest Abelian subgroup.
+Geometries, gradients, derivative couplings, orbitals, moments,
+checkpoint files and $geomopt trajectories all refer to this
+orientation; the rotation and the shift are printed with the
+coordinates.
+
+Without symmetry the geometry is used as given. The atomic quadrature
+grids are then laid out along the axes that the standard orientation
+would use (the grid is turned, not the molecule), so that a DFT energy
+is the same with and without use_sym and does not depend on how a
+symmetric molecule is oriented in the input (for point groups with one
+symmetry axis a dependence on the orientation about that axis remains,
+of the size of the grid error, about 1e-6 Hartree).
+
+With $scf backend = native and a point group, the XC quadrature of the
+SCF and of its nuclear gradient runs on the symmetry-unique grid points
+(one point of every orbit of the group, up to 8 times fewer points).
+$scf grid_symmetry = false uses the full grid instead (the results
+agree to better than 1e-10 Hartree).
+
+The Coulomb and exchange matrices are then built in the basis of the
+symmetry-adapted functions: libscf makes the density-fitting tensor
+itself, one block per irrep of the auxiliary functions, from the
+integrals over the auxiliary functions on symmetry-unique atoms (about
+one eighth of the memory of the full tensor in D2h, and up to 50 times
+fewer operations for the exchange). The full tensor of PySCF is made only
+if a later section needs it for the transformation to molecular orbitals
+(MRSF-TDDFT, DFT/MRCI). $scf jk_symmetry = false (default true) uses the
+full tensor in the SCF as well (the results agree to better than 1e-10
+Hartree); this also happens, with a note in the output, if the auxiliary
+basis is linearly dependent. The remaining matrix algebra of the SCF is
+always done irrep by irrep. A start density that does not have the
+symmetry of the molecule is projected onto the point group.
+
+In the triplet states of linear molecules the open shells can come from
+a degenerate pair of pi orbitals. Which partner is occupied in the first
+cycles is then decided by rounding errors, and the SCF can end in
+different electronic states (seen for CO2 and HCN, with and without
+jk_symmetry); compare the irreps of the open orbitals in the output.
+
+The one-electron and density-fitted 3-centre derivative integrals of the
+native SCF gradient and of the MRSF-TDDFT gradients and derivative
+couplings are computed for the symmetry-unique atom pairs and triples
+only (petite list) and the result is projected onto the group. The
+number of 3-centre integrals falls by up to the order of the group (by
+at most half of it in planar molecules: the molecular plane leaves every
+atom in place). A derivative coupling between states of different irreps
+uses the operations under which the product of the two irreps is
+symmetric; couplings of several pairs that are computed together use the
+operations common to all of them. If the orbitals or the response
+vectors do not have the symmetry of the group, all atom pairs and triples
+are used and the output says so. $scf grad_symmetry = false (default
+true) switches this off for the gradient of the section and for the
+$mrsftddft sections that use it (the results agree to better than 1e-10
+Hartree/Bohr).
 
 ## Environment variables
 A small number of environment variables need to be

@@ -7,7 +7,7 @@ import copy as copy
 import ctypes as ctypes
 import graci.io.convert as convert
 
-libraries      = ['bitci','bitsi','bitwf','overlap','mrsf','scf','grid']
+libraries      = ['bitci','bitsi','bitwf','overlap','mrsf','scf','grid','sym']
 
 # registry of bitci functions
 bitci_registry = {
@@ -297,9 +297,6 @@ mrsf_registry = {
     'mrsf_xc_g_potential' : ['int32','dptr','dptr','int32','dptr','dptr','dptr','dptr'],
     'mrsf_xc_gprobe_set'  : ['int32','int32','dptr','dptr','int32','dptr','logical'],
     'mrsf_xc_gprobe_get'  : ['dptr'],
-    'mrsf_aograd_block'   : ['int32']*4 + ['dptr']*6,
-    'mrsf_aograd_free'    : [],
-    'mrsf_aograd_timings' : [],
     'mrsf_zvec_setup'     : ['int32','int32','dptr','dptr','dptr'],
     'mrsf_zvec_free'      : [],
     'mrsf_zvec_factors'   : ['int32','dptr','dptr'],
@@ -382,9 +379,6 @@ mrsf_intent = {
     'mrsf_xc_g_potential' : ['in']*5 + ['out']*3,
     'mrsf_xc_gprobe_set'  : ['in']*7,
     'mrsf_xc_gprobe_get'  : ['out'],
-    'mrsf_aograd_block'   : ['in']*8 + ['inout','out'],
-    'mrsf_aograd_free'    : [],
-    'mrsf_aograd_timings' : [],
     'mrsf_zvec_setup'     : ['in']*4 + ['out'],
     'mrsf_zvec_free'      : [],
     'mrsf_zvec_factors'   : ['in']*2 + ['out'],
@@ -413,7 +407,52 @@ scf_registry = {
     # nao, nalpha, nbeta, k0a, k0b, X0, opts, C, mo_energy, mo_occ,
     # mo_irrep, Fa, Fb, energies, info, ierr
     'scf_run'           : ['int32']*5 + ['dptr']*5 + ['int32'] + ['dptr']*3 + ['int32','int32'],
+    # natm, natm (AO + aux), nbas (AO + aux), nenv, atm, bas, env, AO
+    # shells, naux, metric (P|Q), statistics (8), ierr
+    'scf_df_build'      : ['int32']*6 + ['dptr','int32','int32','dptr','dptr','int32'],
+    # irrep, get (1/0), pairs, aux functions, blocks (pairs, aux), ierr
+    'scf_df_get'        : ['int32']*4 + ['dptr','int32'],
+    # natm, natm (AO + aux), nbas (AO + aux), nenv, atm, bas, env, AO
+    # shells, naux, Cholesky factor of (P|Q), nuclear charges, Fa, Fb,
+    # ngrid, atoms of the grid points, opts, grad (3,natm), parts
+    # (3,natm,8), qxc (ngrid), timings, ierr
+    'scf_gradient'      : ['int32']*6 + ['dptr','int32','int32'] + ['dptr']*4 + ['int32','iptr'] +
+                          ['dptr']*5 + ['int32'],
+    # natm, natm (AO + aux), nbas (AO + aux), nenv, atm, bas, env, AO
+    # shells, cart, nao, naux, nvec, forms, scale factors, ka, X, gam,
+    # Dm, cv, kptr, Lf, Rf, gpq (naux,naux,nvec), opts, g3 (3,natm,nvec),
+    # g2 (3,natm,nvec), statistics, ierr
+    'scf_dfgrad_fam'    : ['int32']*6 + ['dptr','int32','logical','int32','int32','int32','iptr',
+                                         'dptr','int32'] + ['dptr']*4 + ['iptr'] + ['dptr']*7 +
+                          ['int32'],
+    # natm, nbas, nenv, atm, bas, env, cart, nao, nvec, D, W (nao,nao,nvec),
+    # nuclear charges, kinetic, attraction, overlap (3,natm,nvec), nuclear
+    # repulsion (3,natm), ierr
+    'scf_onegrad'       : ['int32']*5 + ['dptr','logical','int32','int32'] + ['dptr']*7 + ['int32'],
+    # nao, ka, kb, X, nfunc, xc ids, families, coefficients, nspin, natm,
+    # ngrid, coords (3,ngrid), weights, atoms of the grid points, fixed
+    # grid and grid translation parts (3,natm), q (ngrid), E_xc, timings,
+    # ierr
+    'scf_xcgrad'        : ['int32']*3 + ['dptr','int32','int32','int32','dptr','int32','int32',
+                                         'int32','dptr','dptr','iptr'] + ['dptr']*3 +
+                          ['double','dptr','int32'],
+    # group code (libsym), nao, operations, AO images and signs
+    # (nao,nop; int32, F-ordered), natm, atom images (natm,nop), skeleton
+    # grid (1/0), ierr
+    'scf_set_symmetry'  : ['int32','int32','int32','iptr','iptr','int32','iptr','int32','int32'],
+    # naux, operations, images and signs of the aux functions (naux,nop), ierr
+    'scf_set_aux_symmetry' : ['int32','int32','iptr','iptr','int32'],
+    # scf_dfgrad_fam with the petite list: nsym, simg (natm,nsym) after opts
+    'scf_dfgrad_sym'    : ['int32']*6 + ['dptr','int32','logical','int32','int32','int32','iptr',
+                                         'dptr','int32'] + ['dptr']*4 + ['iptr'] + ['dptr']*4 +
+                          ['int32','iptr'] + ['dptr']*3 + ['int32'],
+    # scf_onegrad with the petite list: nsym, simg (natm,nsym) after the
+    # nuclear charges
+    'scf_onegrad_sym'   : ['int32']*5 + ['dptr','logical','int32','int32'] + ['dptr']*3 +
+                          ['int32','iptr'] + ['dptr']*4 + ['int32'],
     'scf_timings'       : ['dptr'],
+    'scf_sym_stats'     : ['dptr'],
+    'scf_petite_stats'  : ['dptr'],
     'scf_reset_timings' : [],
     'scf_free'          : []
 }
@@ -423,7 +462,19 @@ scf_intent = {
     'scf_set_grid'      : ['in']*6 + ['out'],
     'scf_set_operator'  : ['in']*16 + ['out'],
     'scf_run'           : ['in']*7 + ['out']*9,
+    'scf_df_build'      : ['in']*10 + ['out']*2,
+    'scf_df_get'        : ['in']*2 + ['out']*4,
+    'scf_gradient'      : ['in']*16 + ['out']*5,
+    'scf_dfgrad_fam'    : ['in']*24 + ['out']*4,
+    'scf_onegrad'       : ['in']*12 + ['out']*5,
+    'scf_xcgrad'        : ['in']*14 + ['out']*6,
+    'scf_set_symmetry'  : ['in']*8 + ['out'],
+    'scf_set_aux_symmetry' : ['in']*4 + ['out'],
+    'scf_dfgrad_sym'    : ['in']*26 + ['out']*4,
+    'scf_onegrad_sym'   : ['in']*14 + ['out']*5,
     'scf_timings'       : ['out'],
+    'scf_sym_stats'     : ['out'],
+    'scf_petite_stats'  : ['out'],
     'scf_reset_timings' : [],
     'scf_free'          : []
 }
@@ -471,6 +522,74 @@ grid_intent = {
     'grid_radial'          : ['in']*3 + ['out']*3
 }
 
+# registry of sym (point-group symmetry) functions: 'dptr' / 'iptr' as for
+# the grid library; atoms, functions and points are numbered from 1 in the
+# tables, irreps by PySCF's irrep ids
+sym_registry = {
+    # code, nop, ops(3,8), chi(8,8), prod(8,8), opname(3,8), irrname(3,8), ierr
+    'sym_group_info'       : ['int32','int32','iptr','iptr','iptr','iptr','iptr','int32'],
+    # code, natm, R(3,natm), kind, tol, img(natm,nop), nuniq, uniq, mult,
+    # orbit, dev, ierr
+    'sym_atom_images'      : ['int32','int32','dptr','iptr','double','iptr','int32','iptr','iptr',
+                              'iptr','double','int32'],
+    # code, natm, img, R(3,natm), ierr
+    'sym_symmetric_coords' : ['int32','int32','iptr','dptr','int32'],
+    # code, natm, img, nfn, fatom, par(3,nfn), fimg(nfn,nop), fsgn(nfn,nop), ierr
+    'sym_function_tables'  : ['int32','int32','iptr','int32','iptr','iptr','iptr','iptr','int32'],
+    # code, irrep, n, fimg, fsgn, A, B, ierr
+    'sym_project_matrix'   : ['int32','int32','int32','iptr','iptr','dptr','dptr','int32'],
+    # code, irrep, n, fimg, fsgn, ncol, Y, ierr
+    'sym_project_columns'  : ['int32','int32','int32','iptr','iptr','int32','dptr','int32'],
+    # code, n, fimg, fsgn, ncol, Y, irr, resid, ierr
+    'sym_column_irreps'    : ['int32','int32','iptr','iptr','int32','dptr','iptr','dptr','int32'],
+    # code, irrep, natm, img, nvec, v(3,natm,nvec), ierr
+    'sym_project_vectors'  : ['int32','int32','int32','iptr','int32','dptr','int32'],
+    # code, n, fimg, fsgn (n,nop), nso(8), idx(n,8), coef(n,8), ln(n), ierr
+    'sym_so_tables'        : ['int32','int32','iptr','iptr','iptr','iptr','dptr','iptr','int32'],
+    # code, irrep, nso, off(8,8), ntot, ierr
+    'sym_so_layout'        : ['int32','int32','iptr','iptr','int32','int32'],
+    # code, irrep, n, nso, idx, coef, A(n,n), ntot, blocks(ntot), ierr
+    'sym_to_blocks'        : ['int32','int32','int32','iptr','iptr','dptr','dptr','int32','dptr','int32'],
+    # code, n, nso, idx, coef, ntot, blocks(ntot), A(n,n), ierr
+    'sym_from_blocks'      : ['int32','int32','iptr','iptr','dptr','int32','dptr','dptr','int32'],
+    # code, npts, xyz(3,npts), tol, nuniq, index, mult, ierr
+    'sym_unique_points'    : ['int32','int32','dptr','double','int32','iptr','iptr','int32'],
+    # natm, nsym, simg(natm,nsym), ierr
+    'sym_check_images'     : ['int32','int32','iptr','int32'],
+    # natm, nsym, simg, lead(natm), ierr
+    'sym_lead_atoms'       : ['int32','int32','iptr','iptr','int32'],
+    # natm, nsym, simg, ordered, c, a, nb, b(nb), w(nb), ierr
+    'sym_triple_weights'   : ['int32','int32','iptr','int32','int32','int32','int32','iptr','iptr',
+                              'int32'],
+    # natm, nsym, simg, a, nb, b(nb), w(nb), ierr
+    'sym_pair_weights'     : ['int32','int32','iptr','int32','int32','iptr','iptr','int32'],
+    # nsym, naux, pimg, psgn (naux,nsym), n1, ch1 (n1,nsym), n2, ch2 (n2,nsym),
+    # A (n1,n2,naux), ierr
+    'sym_project_fitted'   : ['int32','int32','iptr','iptr','int32','iptr','int32','iptr','dptr',
+                              'int32']
+}
+
+sym_intent = {
+    'sym_group_info'       : ['in'] + ['out']*7,
+    'sym_atom_images'      : ['in']*5 + ['out']*7,
+    'sym_symmetric_coords' : ['in']*3 + ['inout','out'],
+    'sym_function_tables'  : ['in']*6 + ['out']*3,
+    'sym_project_matrix'   : ['in']*6 + ['out']*2,
+    'sym_project_columns'  : ['in']*6 + ['inout','out'],
+    'sym_column_irreps'    : ['in']*6 + ['out']*3,
+    'sym_project_vectors'  : ['in']*5 + ['inout','out'],
+    'sym_so_tables'        : ['in']*4 + ['out']*5,
+    'sym_so_layout'        : ['in']*3 + ['out']*3,
+    'sym_to_blocks'        : ['in']*8 + ['out']*2,
+    'sym_from_blocks'      : ['in']*7 + ['out']*2,
+    'sym_unique_points'    : ['in']*4 + ['out']*4,
+    'sym_check_images'     : ['in']*3 + ['out'],
+    'sym_lead_atoms'       : ['in']*3 + ['out']*2,
+    'sym_triple_weights'   : ['in']*8 + ['out']*2,
+    'sym_pair_weights'     : ['in']*6 + ['out']*2,
+    'sym_project_fitted'   : ['in']*8 + ['inout','out']
+}
+
 # list of existing library objects
 lib_objs = {}
 
@@ -502,6 +621,7 @@ def lib_func(name, args):
     global mrsf_registry, mrsf_intent
     global scf_registry, scf_intent
     global grid_registry, grid_intent
+    global sym_registry, sym_intent
     global lib_objs
 
     if name in bitci_registry:
@@ -525,6 +645,9 @@ def lib_func(name, args):
     elif name in grid_registry:
         arg_list   = grid_registry[name]
         arg_intent = grid_intent[name]
+    elif name in sym_registry:
+        arg_list   = sym_registry[name]
+        arg_intent = sym_intent[name]
     else:
         sys.exit('function: '+str(name)+' not found.') 
 
@@ -600,6 +723,11 @@ def lib_func(name, args):
             getattr(lib_objs['grid'], name)(*arg_ptr)
         else:
             getattr(lib_objs['grid'], name)()
+    elif name in sym_registry:
+        if len(args) > 0:
+            getattr(lib_objs['sym'], name)(*arg_ptr)
+        else:
+            getattr(lib_objs['sym'], name)()
             
     args_out = ()
     for i in range(len(args)):

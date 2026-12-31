@@ -9,11 +9,24 @@ for var in "$@"; do
 done
 
 #
-# libxc: the build shipped with the installed pyscf
+# libxc and libcint: the builds shipped with the installed pyscf
 #
 LIBXC_DIR=$(python -c "import os, pyscf; print(os.path.join(os.path.dirname(pyscf.__file__), 'lib', 'deps', 'lib'))")
 if [ ! -f "$LIBXC_DIR/libxc.so" ]; then
     echo "install_scf: libxc.so not found in $LIBXC_DIR"
+    exit 1
+fi
+if [ ! -f "$LIBXC_DIR/libcint.so" ]; then
+    echo "install_scf: libcint.so not found in $LIBXC_DIR"
+    exit 1
+fi
+
+#
+# libsym: GRaCI's symmetry library (graci/dep/sym), built before this one
+#
+LIBSYM_DIR=$(cd .. && pwd)/lib
+if [ ! -f "$LIBSYM_DIR/libsym.so" ]; then
+    echo "install_scf: libsym.so not found in $LIBSYM_DIR (run graci/dep/sym/install_sym first)"
     exit 1
 fi
 
@@ -27,7 +40,7 @@ else
 fi
 
 cd build
-cmake ../ -DCMAKE_INSTALL_PREFIX=../.. -DLIBXC_DIR=$LIBXC_DIR $args
+cmake ../ -DCMAKE_INSTALL_PREFIX=../.. -DLIBXC_DIR=$LIBXC_DIR -DLIBSYM_DIR=$LIBSYM_DIR $args
 make
 make install
 cd ..

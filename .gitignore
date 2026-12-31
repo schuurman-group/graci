@@ -1,0 +1,6 @@
+# Python bytecode
+__pycache__/
+
+# Build output of the libraries in graci/dep
+graci/dep/*/build/
+graci/dep/lib/

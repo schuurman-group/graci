@@ -39,7 +39,7 @@ def main():
     # extract the adiabatic potential energies if requested
     extract_adiabpot(chkpt_file, extract_list)
 
-    # MRSF-TDDFT gradients
+    # MRSF-TDDFT and SCF gradients
     extract_grad(chkpt_file, extract_list)
     
     return
@@ -429,9 +429,37 @@ def extract_adiabpot(chkpt_file, extract_list):
 
 
 #
+def extract_scf_grad(chkpt_file, label, chkpt_objs):
+    """Write the nuclear gradient stored with an Scf object (Hartree/Bohr)
+    to the file grad/<label>_scf; returns True if one was written"""
+
+    names = [name for name in chkpt_objs if name.startswith('Scf.')]
+    cand = [n for n in names if n.split('.', 1)[1] == label]
+    objs = [chkpt.read(n, file_name=chkpt_file, build_subobj=True,
+                       make_mol=False) for n in (cand if len(cand) == 1 else names)]
+    objs = [o for o in objs if o is not None
+            and getattr(o, 'grad', None) is not None]
+    if len(objs) != 1:
+        return False
+    obj = objs[0]
+    asym = obj.mol.asym
+    if not os.path.isdir('grad'):
+        os.mkdir('grad')
+    fname = 'grad/'+str(obj.label)+'_scf'
+    with open(fname, 'w') as f:
+        f.write('# SCF gradient, section '+str(obj.label)+', E = '+
+                '{:.10f}'.format(obj.energy)+' Ha, Hartree/Bohr\n')
+        for A in range(len(asym)):
+            f.write('{:3s}'.format(asym[A])+
+                    ''.join(['{:18.10f}'.format(v) for v in obj.grad[A]])+'\n')
+    print('gradient file written to '+fname)
+    return True
+
+#
 def extract_grad(chkpt_file, extract_list):
     """Write the gradients stored with an Mrsftddft object (Hartree/Bohr)
-    to files grad/<label>_state<n>"""
+    to files grad/<label>_state<n>, or the gradient stored with an Scf
+    object ($scf gradient = true) to grad/<label>_scf"""
 
     if extract_list['-grad'] is None:
         return
@@ -452,8 +480,12 @@ def extract_grad(chkpt_file, extract_list):
     else:
         obj = None
     if obj is None or obj.grad is None:
-        print('gextract -grad: cannot identify an Mrsftddft object with '
-              'gradients (available: '+str(names)+')')
+        # no MRSF-TDDFT gradients: the gradient of an $scf section
+        if extract_scf_grad(chkpt_file, label, chkpt_objs):
+            return
+        print('gextract -grad: cannot identify an Mrsftddft or Scf object '
+              'with gradients (available: '+str(names)+
+              str([n for n in chkpt_objs if n.startswith('Scf.')])+')')
         return
     asym = obj.scf.mol.asym
     if not os.path.isdir('grad'):

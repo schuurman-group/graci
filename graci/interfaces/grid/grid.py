@@ -10,6 +10,11 @@ The remaining attributes (atm_idx, quadrature_weights, padding, non0tab)
 are set exactly as Grids.build sets them, so every consumer of mf.grids
 (libscf, libmrsf, PySCF numint) is unchanged.
 
+The atomic grids can be laid out along a frame other than the Cartesian
+axes (frame: the grid frame of Molecule.orient), and for a molecule with
+a point group in the standard orientation the symmetry-unique points
+and the sizes of their orbits are found (sym_index, sym_mult; libsym).
+
 weight_response(grids, q) contracts the nuclear derivatives of the
 weights with per-point integrands (grid response of gradients).
 """
@@ -19,6 +24,7 @@ from pyscf import gto
 from pyscf.dft import gen_grid, radi
 from pyscf.lib import logger
 import graci.core.libs as libs
+import graci.interfaces.sym.sym as sym
 
 RADIAL = {'treutler': 1, 'gauss_chebyshev': 2, 'mura_knowles': 3, 'becke': 4, 'delley': 5}
 PRUNE  = {'none': 0, 'nwchem': 1, 'sg1': 2, 'treutler': 3}
@@ -66,9 +72,20 @@ class GraciGrids(gen_grid.Grids):
                     only 3-6 step factors); two shells reproduce Becke's
                     accuracy at a cost that is still O(1) per point
       builder       'graci' | 'pyscf' (PySCF's own build, for comparisons)
+      frame         axes (rows) along which the atomic grids are laid out;
+                    None: the Cartesian axes. The points of an atom are
+                    turned about the atom, so the grid moves rigidly with
+                    the atoms as before
     After build(): nnb, nb (neighbour lists, 1-based), knear (nearest
     nucleus of every point, 1-based, 0 = padding) and the arrays used by
-    weight_response.
+    weight_response; for a molecule with a point group (D2h or a
+    subgroup) in the standard orientation also
+      sym_index     one point of every orbit of the group, in grid order
+      sym_mult      sizes of the orbits
+      sym_status    'ok', 'none' (no point group) or the reason why the
+                    unique points were not set (sym_index is then None)
+    The integral of a totally symmetric function is the sum over
+    sym_index with the weights times sym_mult.
     """
     partition = 'becke'
     cells = None
@@ -78,12 +95,19 @@ class GraciGrids(gen_grid.Grids):
     neighbour_tol = 1.0e-6
     neighbour_shells = 2
     builder = 'graci'
+    frame = None
 
     _keys = gen_grid.Grids._keys.union({'partition', 'cells', 'weights_mode', 'step', 'step_mu',
-                                        'neighbour_tol', 'neighbour_shells', 'builder', 'nnb', 'nb', 'knear'})
+                                        'neighbour_tol', 'neighbour_shells', 'builder', 'nnb', 'nb', 'knear',
+                                        'frame', 'sym_index', 'sym_mult', 'sym_status'})
 
-    def __init__(self, mol, partition='becke', step='b3', adjust='treutler', step_mu=8.0, shells=2):
+    def __init__(self, mol, partition='becke', step='b3', adjust='treutler', step_mu=8.0, shells=2,
+                 frame=None):
         gen_grid.Grids.__init__(self, mol)
+        self.sym_index = None
+        self.sym_mult = None
+        self.sym_status = 'none'
+        self.frame = frame
         self.partition = partition
         self.step = step
         self.step_mu = step_mu
@@ -97,7 +121,7 @@ class GraciGrids(gen_grid.Grids):
 
     def __setattr__(self, key, val):
         if key in ('partition', 'cells', 'weights_mode', 'step', 'step_mu', 'neighbour_tol', 'neighbour_shells',
-                   'builder'):
+                   'builder', 'frame'):
             self.reset()
         gen_grid.Grids.__setattr__(self, key, val)
 
@@ -169,6 +193,11 @@ class GraciGrids(gen_grid.Grids):
         _lib('grid_atomic', [natm, R, Z, int(self.level), codes['radial'], codes['prune'], nrad_user,
                              nang_user, npts, xyz, iatom, vol, 0])
 
+        # grid frame: the points of every atom turned about the atom
+        if self.frame is not None and np.abs(np.asarray(self.frame, dtype=float) - np.eye(3)).max() > 0.:
+            ctr = R[:, iatom - 1]
+            xyz = np.asfortranarray(ctr + np.asarray(self.frame, dtype=float).T @ (xyz - ctr))
+
         # neighbour lists (Delaunay cells or weights)
         ld = max(natm - 1, 1)
         nnb = np.zeros(natm, dtype=np.int32)
@@ -194,6 +223,10 @@ class GraciGrids(gen_grid.Grids):
             iatom = iatom[idx]
             vol = vol[idx]
             knear = knear[idx]
+
+        # symmetry-unique points (before PySCF's padding points, which
+        # are not part of the invariant set)
+        self.sym_index, self.sym_mult, self.sym_status = unique_points(mol, coords, w)
 
         if self.alignment > 1:
             padding = gen_grid._padding_size(npts, self.alignment)
@@ -227,6 +260,9 @@ class GraciGrids(gen_grid.Grids):
     def reset(self, mol=None):
         gen_grid.Grids.reset(self, mol)
         self._resp = None
+        self.sym_index = None
+        self.sym_mult = None
+        self.sym_status = 'none'
         return self
 
     def neighbour_lists(self):
@@ -253,6 +289,36 @@ class GraciGrids(gen_grid.Grids):
         _lib('grid_sigma', [natm, d['R'], d['Z'], d['codes']['adjust'], d['codes']['step'], d['codes']['mu'],
                             d['codes']['cells'], npts, d['xyz'], d['iatom'], nnb, nb, sig, 0])
         return sig
+
+
+def unique_points(mol, coords, w):
+    """
+    Symmetry-unique points of the grid of a molecule with a point group
+    (D2h or a subgroup) in the standard orientation: (indices, orbit
+    sizes, 'ok'), or (None, None, reason) if the molecule has no such
+    group or the quadrature is not invariant under it: the orbit sizes
+    must add up to the number of points and the weights times the orbit
+    sizes to the sum of the weights (to 1e-12).
+    """
+    grp = str(getattr(mol, 'groupname', 'C1'))
+    if not getattr(mol, 'symmetry', False) or grp.lower() == 'c1':
+        return None, None, 'none'
+    if grp not in sym.GROUPS:
+        return None, None, 'point group ' + grp + ' is not D2h or a subgroup'
+    try:
+        S = sym.Symmetry(mol)
+        if not S.oriented:
+            return None, None, 'the molecule is not in the standard orientation'
+        res = S.unique_points(coords)
+    except sym.SymmetryError as err:
+        return None, None, str(err)
+    if res is None:
+        return None, None, 'the grid points are not invariant under the point group'
+    index, mult = res
+    wtot = w.sum()
+    if abs((w[index]*mult).sum() - wtot) > 1.e-12*abs(wtot):
+        return None, None, 'the quadrature weights are not invariant under the point group'
+    return index, mult, 'ok'
 
 
 def extend_shells(nnb, nb, shells):
@@ -336,17 +402,28 @@ def xc_grid_response(ni, mol, grids, xc, dms, blksize=4000):
     return weight_response(grids, q) + trans
 
 
-def weight_response(grids, q):
+def weight_response(grids, q, index=None):
     """
     grad[G, :, c] = sum_p q[p, c] dw_p/dR_G for the integrands q (npts,)
     or (npts, nq) in grid order (padding rows ignored; grid points move
     with their parent atoms). Returns (natm, 3) or (natm, 3, nq).
+
+    index: the sum runs over these points only and q holds their
+    integrands, (len(index),) or (len(index), nq) (symmetry-unique
+    points: q includes the orbit sizes, and the result has to be
+    projected onto the totally symmetric irrep).
     """
     if not isinstance(grids, GraciGrids) or grids._resp is None:
         raise RuntimeError('weight_response: the grid must be a built GraciGrids')
     d = grids._resp
     natm = d['R'].shape[1]
-    npts = d['iatom'].size
+    if index is None:
+        xyz, iatom, vol = d['xyz'], d['iatom'], d['vol']
+    else:
+        xyz = np.asfortranarray(d['xyz'][:, index])
+        iatom = np.ascontiguousarray(d['iatom'][index])
+        vol = np.ascontiguousarray(d['vol'][index])
+    npts = iatom.size
     q = np.asarray(q, dtype=float)
     squeeze = (q.ndim == 1)
     q = np.asfortranarray(q.reshape(npts, -1))
@@ -354,6 +431,6 @@ def weight_response(grids, q):
     grad = np.zeros((3, natm, nq), order='F')
     _lib('grid_wderiv_contract', [natm, d['R'], d['Z'], d['codes']['adjust'], d['codes']['step'],
                                   d['codes']['mu'], d['codes']['cells'], d['codes']['weights'], npts,
-                                  d['xyz'], d['iatom'], d['vol'], d['nnb'], d['nb'], nq, q, grad, 0])
+                                  xyz, iatom, vol, d['nnb'], d['nb'], nq, q, grad, 0])
     grad = np.ascontiguousarray(grad.transpose(1, 0, 2))
     return grad[:, :, 0] if squeeze else grad

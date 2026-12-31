@@ -1,7 +1,9 @@
 """
-Interface between the MECI optimiser ($meciopt) and the method sections:
-an adapter returns the energies, nuclear gradients and the interstate
-coupling vector of a pair of adiabatic states I < J at a new geometry.
+Interface between the optimisers ($meciopt, $geomopt) and the method
+sections: an adapter returns the energies, nuclear gradients and the
+interstate coupling vector of a pair of adiabatic states I < J at a new
+geometry. A single state (the SCF ground state of $geomopt) is returned
+as a degenerate pair with a null coupling vector.
 
 Each evaluation works on copies of the objects of the last accepted
 geometry (Molecule, Scf, method), labelled <label>_<meciopt label>, so the
@@ -23,6 +25,7 @@ from pyscf.lib import param
 
 import graci.core.ao2mo as ao2mo
 import graci.io.output as output
+import graci.interfaces.sym.sym as sym
 
 
 def rss_mb():
@@ -222,8 +225,116 @@ class MrsftddftAdapter:
         return
 
 
+class ScfAdapter:
+    """
+    SCF ground state (Scf objects, native backend with analytic
+    gradients): the evaluator output is the degenerate pair (E, E),
+    (g, g) with h = 0, for which the solver of meci_step has no active
+    constraint and takes restricted-step quasi-Newton steps on E
+    """
+
+    @staticmethod
+    def request(method):
+        """the step-0 run of the $scf section computes its gradient"""
+        method.gradient = True
+        return
+
+    def __init__(self, method, label, step_output=False):
+        self.step0 = method
+        self.step_output = step_output
+        self.labels = {'mol': str(method.mol.label) + '_' + str(label),
+                       'scf': str(method.label) + '_' + str(label)}
+        # the objects of the last accepted geometry and of the last trial
+        self.base = method
+        self.last = None
+        # symmetry frame of the input geometry (computational point
+        # group, origin, axes; None without symmetry), pinned for the
+        # molecule of every step
+        self.frame = method.mol.symmetry_frame()
+
+    def point0(self):
+        """the evaluator output at the input geometry, from the step-0 run"""
+        return self.extract(self.step0, {'scf_wall': 0., 'eval_wall': 0.,
+                                         'rss_mb': rss_mb()})
+
+    def evaluate(self, x):
+        """SCF and gradient at the geometry x (Bohr), started from the
+        orbitals of the last accepted geometry; None if the SCF fails"""
+        t_eval = time.time()
+        base = self.base
+        X = np.asarray(x, dtype=float).reshape(-1, 3)
+
+        # with symmetry the geometry is projected onto the pinned point
+        # group (positions relative to the origin of the frame, which is
+        # on every element of the group): a step in redundant internal
+        # coordinates is not totally symmetric when the set of
+        # primitives is not closed under the group (one improper
+        # dihedral at a pyramidal centre). The solver takes the geometry
+        # of the point from the evaluator output
+        if self.frame is not None:
+            X = sym.Symmetry(base.mol.pymol()).symmetrise_coords(X)
+
+        # molecule at the new geometry (units of the input)
+        mol = base.mol.copy()
+        mol.label = self.labels['mol']
+        units = str(mol.units).lower()
+        mol.crds = X.copy() if units.startswith(('b', 'au')) else X*param.BOHR
+        mol.pin_symmetry(self.frame)
+
+        scf = base.copy()
+        scf.label = self.labels['scf']
+        scf.mol_label = mol.label
+        scf.verbose = self.step_output
+        scf.print_orbitals = False
+        scf.restart = False
+        scf.guess_label = None
+        scf.gradient = True
+        energy = scf.run(mol, base)
+        if energy is None or scf.grad is None:
+            output.print_message('$geomopt: SCF not converged at the trial geometry')
+            return None
+
+        self.last = scf
+        info = {'scf_wall': time.time() - t_eval, 'eval_wall': time.time() - t_eval,
+                'rss_mb': rss_mb()}
+        return self.extract(scf, info)
+
+    def extract(self, scf, info):
+        """evaluator output from an Scf object with its gradient"""
+        if scf.grad is None:
+            sys.exit('$geomopt: the gradient of the $scf section '+str(scf.label)+
+                     ' was not computed')
+        x = scf.mol.pymol().atom_coords().ravel()
+        g = np.asarray(scf.grad, dtype=float).ravel()
+        e = float(scf.energy)
+        info = dict(info)
+        scf_info = getattr(scf, 'scf_info', None)
+        info['scf_cycles'] = None if not scf_info else scf_info.get('cycles')
+        ginfo = getattr(scf, 'grad_info', None)
+        info['grad_wall'] = None if not ginfo else ginfo.get('time_total')
+        return x, (e, e), (g, g), np.zeros(g.size), info
+
+    def accept(self, pt):
+        """the trial point is accepted: its objects become the base"""
+        if self.last is not None:
+            self.base = self.last
+        self.last = None
+
+    def reject(self, pt):
+        """the trial point is rejected: its objects are dropped"""
+        self.last = None
+
+    def current(self):
+        """the Scf object of the last accepted geometry"""
+        return self.base
+
+    def finalise(self):
+        """nothing to release: the SCF library session ends with each run"""
+        return
+
+
 # adapters by method class name
-ADAPTERS = {'Mrsftddft': MrsftddftAdapter}
+ADAPTERS = {'Mrsftddft': MrsftddftAdapter, 'Scf': ScfAdapter}
 
 
 def adapter_class(method):

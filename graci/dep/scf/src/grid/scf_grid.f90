@@ -33,6 +33,9 @@ module scf_grid
   integer(is), allocatable :: aop(:), aol(:)       ! CSR: significant AOs per block (1-based)
   integer(is), allocatable :: rnp(:), rpos(:), rlen(:) ! CSR: runs of consecutive AOs per block
   logical                  :: cached = .false.
+  ! skeleton grid: one point of every orbit of the point group with the
+  ! weight m_u w_u (set by scf_set_symmetry; a new grid is a full grid)
+  logical                  :: gskel = .false.
   real(dp), allocatable    :: cache(:)
   integer(ib), allocatable :: coff(:)
   character(len=255)       :: gstamp = ''
@@ -184,7 +187,31 @@ contains
 
   end subroutine grid_set
 
+!######################################################################
+! grid_set_points: the points, weights and blocks only (no shell lists,
+! no AO cache): what the gradient pass of scf_grad_xc reads
+!######################################################################
+  subroutine grid_set_points(ng, xyz, w)
+
+    integer(is), intent(in) :: ng
+    real(dp), intent(in)    :: xyz(3,ng), w(ng)
+    integer(is) :: iblk
+
+    call grid_free()
+    ngrid = ng
+    allocate(gx(ng), gy(ng), gz(ng), gw(ng))
+    gx = xyz(1,:); gy = xyz(2,:); gz = xyz(3,:); gw = w
+    nblk = (ng + nbk - 1)/nbk
+    allocate(bbeg(nblk), bend(nblk))
+    do iblk = 1, nblk
+       bbeg(iblk) = (iblk-1)*nbk + 1
+       bend(iblk) = min(iblk*nbk, ng)
+    enddo
+
+  end subroutine grid_set_points
+
   subroutine grid_free()
+    gskel = .false.
     if (allocated(gx)) deallocate(gx, gy, gz, gw)
     if (allocated(bbeg)) deallocate(bbeg, bend)
     if (allocated(shp)) deallocate(shp, shl, aop, aol)

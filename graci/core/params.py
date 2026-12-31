@@ -43,6 +43,9 @@ scf_kword      = {'xc'             : str,
                   'grid_step'      : str,
                   'grid_adjust'    : str,
                   'grid_shells'    : int,
+                  'grid_symmetry'  : bool,
+                  'grad_symmetry'  : bool,
+                  'jk_symmetry'    : bool,
                   'damp_fac'       : float,
                   'chk_stable'     : bool,
                   'conv_tol'       : float,
@@ -54,6 +57,8 @@ scf_kword      = {'xc'             : str,
                   'guess_label'    : str,
                   'backend'        : str,
                   'mem_budget'     : float,
+                  'gradient'       : bool,
+                  'grid_response'  : bool,
                   'label'          : str}
 
 # MRCI section input keywords and data types
@@ -250,6 +255,28 @@ meciopt_kword   = {'method_label'      : str,
 
 #----------------------------------------------------
 
+# geometry optimisation of the SCF ground state
+geomopt_kword   = {'method_label'      : str,
+                   'max_iter'          : int,
+                   'trust_radius'      : float,
+                   'trust_min'         : float,
+                   'trust_max'         : float,
+                   'conv_grad_max'     : float,
+                   'conv_grad_rms'     : float,
+                   'conv_step_max'     : float,
+                   'conv_step_rms'     : float,
+                   'conv_energy'       : float,
+                   'hess_guess'        : str,
+                   'hess_update'       : str,
+                   'hess_window'       : int,
+                   'coordinates'       : str,
+                   'step_output'       : bool,
+                   'traj_file'         : str,
+                   'verbose'           : bool,
+                   'label'             : str}
+
+#----------------------------------------------------
+
 # used to parameterize new Hamiltonians
 parameterize_kword = {'label'          : str,     
                       'job_type'       : str,
@@ -280,7 +307,7 @@ base_objs    = ['Molecule', 'Rydano', 'Scf', 'Parameterize']
 ci_objs      = ['Dftmrci', 'Dftmrci2', 'Mrsftddft']
 postci_objs  = ['Spinorbit']
 si_objs      = ['Transition', 'Overlap', 'Dyson']
-opt_objs     = ['Meciopt']
+opt_objs     = ['Meciopt', 'Geomopt']
 support_objs = ['Bitciwfn','Moments', 'Cigroup']
 valid_objs   = base_objs + ci_objs + postci_objs + si_objs + opt_objs
 
@@ -301,6 +328,7 @@ kwords = {'Molecule'     : molecule_kword,
           'Transition'   : transition_kword,
           'Overlap'      : overlap_kword,
           'Dyson'        : dyson_kword,
-          'Meciopt'      : meciopt_kword}
+          'Meciopt'      : meciopt_kword,
+          'Geomopt'      : geomopt_kword}
 
 

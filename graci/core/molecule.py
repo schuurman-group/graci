@@ -7,8 +7,9 @@ import copy as copy
 import graci.io.output as output
 import graci.utils.basis as basis
 import graci.utils.constants as constants
-from pyscf.lib import logger
+from pyscf.lib import logger, param
 from pyscf import gto, df, symm
+import graci.interfaces.sym.sym as sym
 
 atom_name = ['Ghost', 'X' ,'H' , 'He', 
              'Li', 'Be', 
@@ -63,6 +64,117 @@ atom_ncore = [0, 0, 0, 0, 2, 2, 2, 2, 2, 2, 2, 2, 10, 10, 10, 10, 10, 10,
 point_grps = ['c1','ci','c2','cs','c2h','c2v','d2','d2h']
 nirrep     = [1, 2, 2, 2, 4, 4, 4, 8]
 
+def axis_to_z(axis):
+    """
+    Rotation (rows = new axes) that brings an axis onto z by the smallest
+    turn: the axis is rotated onto the Cartesian axis nearest to it, and
+    the axes are then relabelled cyclically so that this one is called z
+    """
+    a = np.array(axis, dtype=float)
+    a /= np.linalg.norm(a)
+    j = int(np.argmax(np.abs(a)))
+    v = a if a[j] > 0. else -a
+    e = np.zeros(3)
+    e[j] = 1.
+    w = np.cross(v, e)
+    K = np.array([[0., -w[2], w[1]], [w[2], 0., -w[0]], [-w[1], w[0], 0.]])
+    R = np.eye(3) + K + K @ K/(1. + v @ e)
+    P = {2: np.eye(3),
+         0: np.array([[0., 1., 0.], [0., 0., 1.], [1., 0., 0.]]),
+         1: np.array([[0., 0., 1.], [1., 0., 0.], [0., 1., 0.]])}[j]
+    return P @ R
+
+
+def standard_axes(topgroup, grp, axes):
+    """
+    Axes (rows) of the standard orientation of a molecule with the full
+    point group topgroup, the computational point group grp and PySCF's
+    symmetry axes:
+      D2h, D2, C2v                   PySCF's three axes (its irrep labels)
+      C2h, C2, Cs, linear molecules  the symmetry axis (C2 axis, normal of
+                                     the mirror plane, molecular axis)
+                                     becomes z by the smallest rotation;
+                                     PySCF's other two axes turn with the
+                                     geometry and are not used
+      Ci, C1                         no rotation
+    """
+    grp = str(grp).lower()
+    linear = str(topgroup).lower() in ('dooh', 'coov')
+    if grp in ('d2h', 'd2', 'c2v') and not linear:
+        U = np.array(axes, dtype=float)
+        if np.linalg.det(U) < 0.:
+            # proper rotation: the direction of an axis has no meaning
+            U[0] = -U[0]
+    elif grp in ('c2h', 'c2', 'cs') or (linear and grp != 'c1'):
+        U = axis_to_z(np.asarray(axes, dtype=float)[2])
+    else:
+        U = np.eye(3)
+    return U
+
+
+def nearest_cube_frame(U):
+    """
+    Of the 24 frames that differ from U by a rotation of the cube (the
+    same Lebedev grids), the one closest to the identity; the identity
+    itself if U is such a rotation
+    """
+    best, tbest = None, -4.
+    for perm in ((0, 1, 2), (1, 2, 0), (2, 0, 1), (0, 2, 1), (2, 1, 0), (1, 0, 2)):
+        for sx in (1., -1.):
+            for sy in (1., -1.):
+                for sz in (1., -1.):
+                    O = np.zeros((3, 3))
+                    for i, sg in enumerate((sx, sy, sz)):
+                        O[i, perm[i]] = sg
+                    if np.linalg.det(O) < 0.:
+                        continue
+                    M = O @ U
+                    if np.trace(M) > tbest + 1.e-12:
+                        best, tbest = M, np.trace(M)
+    if np.abs(best - np.eye(3)).max() < 1.e-10:
+        return np.eye(3)
+    return best
+
+
+def default_frame(atoms, basis):
+    """
+    Point group, origin and axes of the standard orientation that the
+    default symmetry detection gives for a geometry (PySCF atom list in
+    Bohr): PySCF's detection and its default Abelian subgroup (linear
+    molecules: D2h or C2v), with the conventions of standard_axes
+    """
+    topgroup, orig, axes = symm.detect_symm(atoms, basis)
+    sub = {'dooh': 'D2h', 'coov': 'C2v'}.get(str(topgroup).lower(), None)
+    grp, axes = symm.as_subgroup(topgroup, axes, sub)
+    return grp, np.array(orig, dtype=float), standard_axes(topgroup, grp, axes)
+
+
+class FrameMole(gto.Mole):
+    """
+    PySCF molecule with a given symmetry frame: the computational point
+    group, its origin and its axes (rows) are taken from _frame instead
+    of being detected from the geometry, so that the group, the
+    orientation of its elements and the irrep labels are the same for
+    every geometry built with one frame (the steps of a geometry
+    optimisation). The geometry has to be invariant under the group
+    in that frame: PySCF raises PointGroupSymmetryError otherwise
+    """
+    _frame = None
+
+    def _build_symmetry(self, *args, **kwargs):
+        grp, orig, axes = self._frame
+        # full point group of this geometry (information only)
+        self.topgroup   = symm.detect_symm(self._atom, self._basis)[0]
+        self.symmetry   = grp
+        self.groupname  = grp
+        self._symm_orig = np.array(orig, dtype=float)
+        self._symm_axes = np.array(axes, dtype=float)
+        self.symm_orb, self.irrep_id = \
+            symm.symm_adapted_basis(self, grp, self._symm_orig, self._symm_axes)
+        self.irrep_name = [symm.irrep_id2name(grp, ir) for ir in self.irrep_id]
+        return self
+
+
 class Molecule:
     """Class constructor for the Molecule object."""
     def __init__(self):
@@ -92,6 +204,23 @@ class Molecule:
         self.comp_sym   = ''
         self.sym_indx   = -1
         self.irreplbl   = None
+        # pinned symmetry frame (set by pin_symmetry): computational
+        # point group, origin and axes (rows, Bohr) used in place of the
+        # point-group detection
+        self.sym_frame_grp  = None
+        self.sym_frame_orig = None
+        self.sym_frame_axes = None
+        # standard orientation (set by orient at the first build): with
+        # symmetry the molecule is moved, x_new = (x - orient_shift) @
+        # orient_rot.T (Bohr); orient_dev is the largest change of a
+        # coordinate when the geometry is then made exactly symmetric
+        self.orient_done  = False
+        self.oriented     = False
+        self.orient_rot   = None
+        self.orient_shift = None
+        self.orient_dev   = 0.
+        # axes (rows) along which the quadrature grids are laid out
+        self.grid_axes    = None
         self.enuc       = 0.
         self.mol_obj    = None
         self.nao        = None
@@ -126,14 +255,8 @@ class Molecule:
             print("No geometry found for Molecule section")
             sys.exit(1)
 
-        atms = self.asym
-        cart = self.crds
-        mol_str = ';'.join([atms[i]+'   '+
-             ' '.join([str(cart[i,j]) for j in range(3)])
-                       for i in range(len(atms))])
-        
         # set the atom masses
-        atm_strip = [atm[:2].strip() for atm in atms]
+        atm_strip = [atm[:2].strip() for atm in self.asym]
         #if any([atm not in atom_name for atm in atm_strip]) and check:
         #    sys.exit('atom in '+str(atm_strip)+" not recognized...")
         self.asym  = atm_strip
@@ -155,26 +278,39 @@ class Molecule:
         else:
             spin = self.mult - 1
 
-        self.mol_obj = gto.M(
+        build_args = dict(
                      dump_input = False,
                      parse_arg  = False,
                      verbose    = logger.NOTE,
-                     atom       = mol_str,
                      charge     = self.charge,
                      spin       = spin,
                      output     = None,
                      cart       = self.ao_cart,
                      basis      = self.basis_obj,
-                     symmetry   = pt_grp,
                      unit       = self.units)
 
-        # do a quick check on symmetry: we will convert Coov and 
-        # Dooh to C2v and D2h, respectively`
-        if self.mol_obj.topgroup.lower() == 'coov':
-            self.mol_obj.symmetry_subgroup  = 'C2v'
-        if self.mol_obj.topgroup.lower() == 'dooh':
-            self.mol_obj.symmetry_subgroup = 'D2h'
-        self.mol_obj.build()
+        # first build: standard orientation of the point group (moves
+        # the molecule and pins the symmetry frame) and grid frame
+        if not self.orient_done:
+            self.orient(pt_grp, build_args)
+
+        if self.sym_frame_grp is not None:
+            # pinned symmetry frame: no point-group detection
+            self.mol_obj = FrameMole()
+            # plain lists: PySCF serialises the attributes of the
+            # molecule (JSON) when its SCF writes a checkpoint
+            self.mol_obj._frame = (str(self.sym_frame_grp),
+                                   np.array(self.sym_frame_orig, dtype=float).tolist(),
+                                   np.array(self.sym_frame_axes, dtype=float).tolist())
+            try:
+                self.mol_obj.build(symmetry = str(self.sym_frame_grp),
+                                   atom = self.atom_string(), **build_args)
+            except symm.geom.PointGroupSymmetryError:
+                sys.exit('\n $molecule '+str(self.label)+': the geometry does '
+                         'not have the pinned point group '+
+                         str(self.sym_frame_grp)+'\n')
+        else:
+            self.mol_obj = self.detected_mole(pt_grp, build_args)
 
         # the nuclear repulsion energy
         self.enuc     = self.mol_obj.get_enuc()
@@ -198,6 +334,107 @@ class Molecule:
             self.irreplbl = ['A']
 
         return
+
+    #
+    def atom_string(self):
+        """the geometry in PySCF's string form (the units of the input)"""
+        return ';'.join([self.asym[i]+'   '+
+                         ' '.join([str(self.crds[i,j]) for j in range(3)])
+                         for i in range(len(self.asym))])
+
+    #
+    def detected_mole(self, pt_grp, build_args):
+        """PySCF molecule with PySCF's detection of the point group (or
+        the given group pt_grp); linear molecules: C2v or D2h"""
+        mol = gto.M(symmetry = pt_grp, atom = self.atom_string(),
+                    **build_args)
+
+        # do a quick check on symmetry: we will convert Coov and
+        # Dooh to C2v and D2h, respectively`
+        if mol.topgroup.lower() == 'coov':
+            mol.symmetry_subgroup = 'C2v'
+        if mol.topgroup.lower() == 'dooh':
+            mol.symmetry_subgroup = 'D2h'
+        mol.build()
+        return mol
+
+    #
+    def orient(self, pt_grp, build_args):
+        """
+        First build of the molecule.
+
+        With symmetry (use_sym or sym_grp, and a point group other than
+        C1) the molecule is moved to the standard orientation of its
+        computational point group: PySCF's origin of the group (the
+        centre of charge) goes to the origin and the symmetry axes to x,
+        y, z (standard_axes), so that every operation is a sign change
+        of coordinates. The geometry is then made symmetric to the last
+        bit (projection onto the group, images by exact sign changes),
+        and the frame (group, origin 0, axes x y z) is pinned for this
+        object and its copies. Everything that follows is computed and
+        reported in this orientation.
+
+        Without symmetry the molecule is left where it is.
+
+        In both cases grid_axes is set: the axes along which the atomic
+        quadrature grids are laid out. They are those of the standard
+        orientation that the default symmetry detection gives for the
+        geometry (nearest_cube_frame of it), so that a molecule has the
+        same grid, and the same energy, whatever its orientation in the
+        input and whether or not symmetry is used.
+        """
+        self.orient_done = True
+        if self.grid_axes is not None:
+            return
+        self.grid_axes = np.eye(3)
+
+        # a frame pinned before the first build is taken as it is
+        if self.sym_frame_grp is not None:
+            return
+
+        scale = 1. if str(self.units).lower().startswith(('b', 'au')) \
+                else param.BOHR
+        trial = self.detected_mole(pt_grp, build_args)
+        grp   = str(trial.groupname)
+
+        if trial.symmetry and grp.lower() != 'c1':
+            U     = standard_axes(trial.topgroup, grp, trial._symm_axes)
+            shift = np.array(trial._symm_orig, dtype=float)
+            X     = (trial.atom_coords() - shift) @ U.T
+            try:
+                S  = sym.Symmetry.from_geometry(grp, X, sym.atom_kinds(trial))
+                Xs = S.symmetrise_coords(X)
+            except sym.SymmetryError as err:
+                sys.exit('\n $molecule '+str(self.label)+': '+str(err)+'\n')
+            self.orient_rot   = U
+            self.orient_shift = shift
+            self.orient_dev   = float(np.abs(Xs - X).max())
+            self.oriented     = True
+            self.crds         = Xs*scale
+            self.pin_symmetry((grp, np.zeros(3), np.eye(3)))
+            # a given point group can have its elements elsewhere than
+            # the default one: the grid stays with the default frame
+            if self.sym_grp is not None:
+                atoms = [[trial.atom_symbol(i), Xs[i].tolist()]
+                         for i in range(trial.natm)]
+                self.grid_axes = nearest_cube_frame(
+                    default_frame(atoms, trial._basis)[2])
+        else:
+            self.grid_axes = nearest_cube_frame(
+                default_frame(trial._atom, trial._basis)[2])
+
+        return
+
+    #
+    def to_oriented(self, point):
+        """a point given in the frame and units of the input, in the
+        standard orientation (unchanged if the molecule was not moved)"""
+        point = np.array(point, dtype=float)
+        if not self.oriented:
+            return point
+        scale = 1. if str(self.units).lower().startswith(('b', 'au')) \
+                else param.BOHR
+        return ((point/scale - self.orient_shift) @ self.orient_rot.T)*scale
 
     # 
     def add_atom(self, atom_obj):
@@ -395,6 +632,27 @@ class Molecule:
             return True
         else:
             return False
+
+    #
+    def symmetry_frame(self):
+        """the symmetry frame of the PySCF molecule: (computational
+        point group, origin, axes), or None without symmetry"""
+        if self.mol_obj is None or not self.mol_obj.symmetry:
+            return None
+        return (str(self.mol_obj.groupname),
+                np.array(self.mol_obj._symm_orig, dtype=float),
+                np.array(self.mol_obj._symm_axes, dtype=float))
+
+    #
+    def pin_symmetry(self, frame):
+        """pin the symmetry frame (the output of symmetry_frame) for
+        the next call of run(); None: no change"""
+        if frame is None:
+            return
+        self.sym_frame_grp  = str(frame[0])
+        self.sym_frame_orig = np.array(frame[1], dtype=float)
+        self.sym_frame_axes = np.array(frame[2], dtype=float)
+        return
 
     # 
     def pymol(self):

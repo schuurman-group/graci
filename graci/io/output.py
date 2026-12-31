@@ -237,6 +237,19 @@ def print_scf_summary(scf):
                           ' PySCF data {:.2f} s\n'.format(info['time_run'], info['time_j'],
                           info['time_k'], info['time_xc'],
                           'cached' if info['ao_cache'] else 'streamed', info['time_data']))
+            if info.get('df_blocked', False):
+                outfile.write(' J and K in the symmetry-adapted basis: DF tensor {:.3f} GB, built in {:.2f} s\n'.format(
+                              info['df_bytes']/1e9, info['time_df']))
+            elif info.get('df_note', ''):
+                outfile.write(' J and K with the full DF tensor: {}\n'.format(info['df_note']))
+            if info.get('grid_unique', False):
+                outfile.write(' XC quadrature on {:d} symmetry-unique grid points of {:d} ({})\n'.format(
+                              info['grid_points'], info['grid_points_all'], info['grid_group']))
+            elif info.get('grid_note', ''):
+                outfile.write(' XC quadrature on the full grid: {}\n'.format(info['grid_note']))
+            if info.get('start_projected', 0) > 0:
+                outfile.write(' start density not totally symmetric (largest deviation {:.1e}): '
+                              'projected onto the point group\n'.format(info['start_dev']))
             if info['min_overlap_eig'] < 1e-7:
                 outfile.write(' WARNING: smallest overlap eigenvalue {:.1e} '
                               '(near-linear dependence)\n'.format(info['min_overlap_eig']))
@@ -258,6 +271,41 @@ def print_scf_summary(scf):
                          scf.orb_irrep[iorb],
                          scf.orb_ener[iorb],
                          scf.orb_occ[iorb]))
+        outfile.flush()
+
+    return
+
+#
+def print_scf_gradient(scf):
+    """print the nuclear gradient of the SCF energy"""
+    global file_names
+
+    asym = scf.mol.asym
+    info = scf.grad_info
+    with output_file(file_names['out_file'], 'a+') as outfile:
+        outfile.write('\n Nuclear gradient of the REF energy (Hartree/Bohr)')
+        if str(scf.xc).lower() != 'hf':
+            outfile.write(', grid response included' if info['grid_response']
+                          else ', fixed grid (no grid response)')
+        outfile.write('\n   Atom          x                y                z')
+        for A in range(len(asym)):
+            outfile.write('\n   {:3d} {:2s}'.format(A+1, asym[A]) +
+                          ''.join(['{:17.10f}'.format(v) for v in scf.grad[A]]))
+        outfile.write('\n   max |gradient component|: {:.6e}'.format(np.abs(scf.grad).max()))
+        outfile.write('\n   |sum over atoms| {:.1e}'.format(info['sum_rule']))
+        outfile.write('\n gradient time {:.2f} s (DF 3-centre {:.2f}, XC {:.2f}, one-electron {:.2f}, '
+                      'densities {:.2f}, weight response {:.2f}, set-up {:.2f})\n\n'.format(
+                      info['time_total'], info['time_3c'], info['time_xc'], info['time_1e'],
+                      info['time_prepare'] + info['time_2c'], info['time_wresp'], info['time_setup']))
+        # petite list of the gradient integrals
+        if info.get('petite', False):
+            outfile.write(' gradient integrals over the symmetry-unique atom pairs and triples '
+                          '({:d} operations): {:.3e} of {:.3e} DF 3-centre values\n\n'.format(
+                          info['petite_ops'], info['values_3c'], info['values_3c_all']))
+        elif info.get('petite_asked', False):
+            outfile.write(' gradient integrals over all atom pairs and triples: the occupied orbitals '
+                          'do not have the point group (deviation {:.1e})\n\n'.format(
+                          max(info['petite_dev'])))
         outfile.flush()
 
     return
@@ -646,6 +694,11 @@ def print_mrsftddft_gradient_results(ci, states, res):
                       'RHS {:.2f}, Z-vector {:.2f}, families {:.2f}, '
                       'AO derivative contraction {:.2f}, 1e/XC {:.2f}'.format(
                           t.get('ref', 0.0), t['rhs'], t['zvec'], t['families'], t['2e_ao'], t['1e_xc']))
+        pet = res.get('petite', None)
+        if pet is not None and pet['operations'] > 1:
+            outfile.write('\n   gradient integrals over the symmetry-unique atom pairs and triples '
+                          '({:d} operations): {:.3e} of {:.3e} DF 3-centre values'.format(
+                          pet['operations'], pet['values'], pet['values_all']))
         if 'xc_kernel' in t:
             outfile.write('\n   of which XC grid kernel {:.2f} ({:d} calls), XC probe {:.2f}; AO values {:s}'.format(
                           t['xc_kernel'], int(t['xc_calls']), t['xc_probe'],
@@ -927,6 +980,156 @@ def print_meciopt_summary(opt, I, J, au2ev):
                       'optimiser {:.3f} s in total'.format(float(np.sum(opt.step_eval))/nstep,
                       float(np.sum(opt.step_wall))/nstep, opt.opt_wall))
         traj = opt.traj_file if opt.traj_file is not None else 'meciopt_'+str(opt.label)+'.xyz'
+        outfile.write('\n Trajectory: '+traj+' (Angstrom)\n')
+        outfile.flush()
+
+    return
+
+#
+def print_geomopt_header(label):
+    """print the header of a geometry optimisation"""
+
+    LLEN = 76
+
+    with output_file(file_names['out_file'], 'a+') as outfile:
+        title = 'Geometry optimisation, label = '+str(label)
+        lpad = int(0.5*(max(0,LLEN-len(title))))
+        pstr = str('*'.ljust(lpad)+title)
+        pstr = pstr.ljust(LLEN-1)+'*'
+
+        outfile.write('\n\n '+str('*'*LLEN))
+        outfile.write(  '\n '+str('*'.ljust(LLEN-1))+'*')
+        outfile.write(  '\n '+str(pstr))
+        outfile.write(  '\n '+str('*'.ljust(LLEN-1))+'*')
+        outfile.write(  '\n '+str('*'*LLEN))
+        outfile.flush()
+
+    return
+
+#
+def print_geomopt_setup(opt, method, coords=None):
+    """print the settings of a geometry optimisation; coords: the
+    redundant internal coordinates, None for Cartesian coordinates"""
+
+    with output_file(file_names['out_file'], 'a+') as outfile:
+        outfile.write('\n\n Method section:   $'+type(method).__name__.lower()+
+                      ' '+str(method.label)+' (ground state, analytic gradients)')
+        outfile.write('\n Algorithm:        restricted-step rational-function steps, '
+                      'trust radius from the')
+        outfile.write('\n                   ratio of the actual to the predicted '
+                      'energy change')
+        if getattr(opt, 'point_group', None) not in (None, 'c1'):
+            outfile.write('\n Point group:      '+str(opt.point_group)+
+                          ', pinned for all steps (the search stays in this group)')
+        else:
+            outfile.write('\n Point group:      c1 (no symmetry)')
+        if coords is None:
+            outfile.write('\n Coordinates:      Cartesian, translations and rotations '
+                          'projected out')
+        else:
+            outfile.write('\n Coordinates:      redundant internal, '+str(coords.nprim)+
+                          ' primitives')
+            outfile.write('\n                   ('+coords.summary()+')')
+        outfile.write('\n Hessian:          '+str(opt.hess_guess)+' guess, '+
+                      str(opt.hess_update)+' update ('+('all steps' if opt.hess_window == 0
+                      else 'window '+str(opt.hess_window))+')')
+        outfile.write('\n Trust radius:     {:.3f} {:s} (range {:.3f} - {:.3f})'.format(
+                      opt.trust_radius, 'Bohr' if coords is None else '(Bohr, rad)',
+                      opt.trust_min, opt.trust_max))
+        outfile.write('\n Convergence:      gradient max/rms {:.1e}/{:.1e} Eh/Bohr,'.format(
+                      opt.conv_grad_max, opt.conv_grad_rms))
+        outfile.write('\n                   step max/rms {:.1e}/{:.1e} Bohr '
+                      'or energy change {:.1e} Eh'.format(
+                      opt.conv_step_max, opt.conv_step_rms, opt.conv_energy))
+        outfile.write('\n')
+        outfile.flush()
+
+    return
+
+#
+def print_geomopt_iter_header():
+    """print the header of the iteration table of a geometry optimisation"""
+
+    with output_file(file_names['out_file'], 'a+') as outfile:
+        outfile.write('\n iter         E (Eh)         dE (Eh)     '
+                      'grad max/rms       step max/rms     trust     rho  conv  notes')
+        outfile.write('\n '+'-'*106)
+        outfile.flush()
+
+    return
+
+#
+def print_geomopt_iter(row):
+    """print one row of the iteration table of a geometry optimisation:
+    convergence flags in the order gradient, step, energy change
+    (Y = met); notes: rejected trial steps, SCF cycles. Messages of the
+    optimiser about the coordinates are printed above the row"""
+
+    f = row['flags']
+    conv = ''.join('Y' if c else '.' for c in
+                   (f['grad_max'] and f['grad_rms'],
+                    f['step_max'] and f['step_rms'], f['energy']))
+    info = row['info']
+    notes = []
+    if row['nrej'] > 0:
+        notes.append('rejected '+str(row['nrej']))
+    if info.get('scf_cycles') is not None:
+        notes.append('scf '+str(info['scf_cycles']))
+    rho = '    ---' if row['rho'] is None else '{:7.2f}'.format(row['rho'])
+    de = '       ---  ' if row['de'] is None else '{:12.3e}'.format(row['de'])
+
+    with output_file(file_names['out_file'], 'a+') as outfile:
+        for event in row.get('events', []):
+            outfile.write('\n      '+str(event))
+        outfile.write('\n {:4d} {:17.10f} {:s}  {:9.2e} {:9.2e}  {:8.1e} {:8.1e} '
+                      '{:7.4f} {:s}  {:s}  {:s}'.format(
+                      row['it'], row['e'], de, row['grad_max'], row['grad_rms'],
+                      row['step_max'], row['step_rms'], row['trust'], rho, conv,
+                      ' '.join(notes)))
+        outfile.flush()
+
+    return
+
+#
+def print_geomopt_summary(opt):
+    """print the result of a geometry optimisation"""
+
+    status = {'converged': 'converged',
+              'max_iter':  'NOT converged: maximum number of iterations reached',
+              'rejected':  'NOT converged: too many rejected steps',
+              'failed':    'NOT converged: the SCF failed at the trial geometries'}
+
+    with output_file(file_names['out_file'], 'a+') as outfile:
+        outfile.write('\n\n Geometry optimisation '+status.get(opt.status, str(opt.status))+
+                      ' after {:d} steps'.format(opt.niter))
+        outfile.write('\n\n E = {:17.10f} Eh   (change from the input geometry '
+                      '{:.3e} Eh)'.format(opt.energy_final,
+                                          opt.energy_final - float(opt.energies[0])))
+        outfile.write('\n\n Final geometry ('+str(opt.units)+')')
+        for A, row in enumerate(opt.crds_final):
+            outfile.write('\n {:<3s}'.format(opt.asym[A]) +
+                          ''.join('{:16.10f}'.format(v) for v in row))
+        outfile.write('\n\n Final gradient (Hartree/Bohr)')
+        outfile.write('\n   Atom          x                y                z')
+        for A, row in enumerate(opt.grad_final):
+            outfile.write('\n   {:3d} {:2s}'.format(A+1, opt.asym[A]) +
+                          ''.join('{:17.10f}'.format(v) for v in row))
+
+        if str(opt.coordinates).lower() == 'internal':
+            if opt.coord_final == 'internal':
+                outfile.write('\n\n Internal coordinates: {:d} primitives, rebuilt {:d} times, '
+                              '{:d} failed back-transformations'.format(
+                              opt.n_prim, opt.n_rebuild, opt.n_bt_fail))
+            else:
+                outfile.write('\n\n Internal coordinates were abandoned: the optimisation '
+                              'ended in Cartesian coordinates')
+
+        nstep = max(len(opt.step_wall) - 1, 1)
+        outfile.write('\n\n Mean wall time per step {:.2f} s (of which gradient {:.2f} s); '
+                      'optimiser {:.3f} s in total'.format(
+                      float(np.sum(opt.step_wall))/nstep,
+                      float(np.nansum(opt.step_grad_wall[1:]))/nstep, opt.opt_wall))
+        traj = opt.traj_file if opt.traj_file is not None else 'geomopt_'+str(opt.label)+'.xyz'
         outfile.write('\n Trajectory: '+traj+' (Angstrom)\n')
         outfile.flush()
 
@@ -1612,6 +1815,42 @@ def print_coords(crds, asym):
                           crds[i,2]),
               flush=True)
     
+    return
+
+def print_orientation(mol):
+    """prints the move of a molecule to the standard orientation of its
+       point group (Molecule.orient) and the frame of the quadrature
+       grids if it is not the Cartesian frame"""
+
+    fstr = '   {:>2} = ' + 3*' {:10.7f}'
+
+    if getattr(mol, 'oriented', False):
+        print('\n The coordinates above are in the standard orientation of '
+              'the point group '+str(mol.sym_frame_grp)+':', flush=True)
+        print(' symmetry axes along x, y, z through the origin. '
+              'Everything that follows', flush=True)
+        print(' (orbitals, gradients, moments, geometries) refers to it. '
+              'From the input:', flush=True)
+        print('   r(standard) = U (r(input) - s)', flush=True)
+        print(fstr.format('s', *mol.orient_shift)+'   (Bohr)', flush=True)
+        for i in range(3):
+            print(fstr.format('U' if i == 0 else '', *mol.orient_rot[i]),
+                  flush=True)
+        if mol.orient_dev > 1.e-8:
+            print(' The geometry was made exactly symmetric: largest change '
+                  'of a coordinate {:.2e} Bohr'.format(mol.orient_dev),
+                  flush=True)
+
+    M = getattr(mol, 'grid_axes', None)
+    if M is not None and np.abs(np.asarray(M) - np.eye(3)).max() > 0.:
+        print('\n The quadrature grids are laid out along the symmetry axes '
+              'of the molecule', flush=True)
+        print(' (the energy does not depend on the orientation of the '
+              'input):', flush=True)
+        for i in range(3):
+            print(fstr.format('M' if i == 0 else '', *np.asarray(M)[i]),
+                  flush=True)
+
     return
 
 def print_hamiltonian(hamiltonian):

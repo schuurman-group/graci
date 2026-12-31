@@ -189,7 +189,7 @@ class Meciopt:
             sys.exit('$meciopt: states must be two different 1-based states, e.g. states = [1 2]')
         I, J = self.pair()
 
-        if method_adapter.adapter_class(method) is None:
+        if type(method).__name__ != 'Mrsftddft':
             sys.exit('$meciopt: method_label must name an $mrsftddft section '
                      '(the only method with analytic gradients and couplings)')
         if mol.use_sym or mol.sym_grp is not None:

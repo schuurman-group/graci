@@ -1,6 +1,7 @@
 !**********************************************************************
-! scf_gto: Gaussian basis functions and their first derivatives on grid
-! points, in PySCF/libcint conventions:
+! scf_gto: Gaussian basis functions and their first (gto_eval) and
+! second (gto_eval2) derivatives on grid points, in PySCF/libcint
+! conventions:
 !   - shell data copied from PySCF's _atm, _bas, _env (0-based pointers
 !     into env; the contraction coefficients in env already carry the
 !     radial normalisation),
@@ -16,7 +17,8 @@
 ! spherical and Cartesian) through the NumPy reference gto_ref.py.
 ! The screening keeps a shell on a block of points when an upper bound
 ! of its values and gradients there exceeds scr_cut (more permissive
-! than PySCF's screen index at the same cutoff).
+! than PySCF's screen index at the same cutoff); with deriv = 2 the
+! bound includes the second derivatives (gradient passes).
 !**********************************************************************
 module scf_gto
 
@@ -30,6 +32,7 @@ module scf_gto
   integer(is), allocatable :: aoloc_b(:)          ! (nbas+1) 0-based AO offsets of the shells
   real(dp), allocatable    :: sh_xyz(:,:)         ! (3,nbas) shell centres
   integer(is), allocatable :: sh_l(:), sh_np(:), sh_nc(:), sh_pe(:), sh_pc(:)
+  integer(is), allocatable :: sh_atm(:)          ! atom of every shell (1-based)
   real(dp), allocatable    :: sh_tmax(:)          ! largest column sum of |angular transform|
   real(dp), allocatable    :: c2s(:)              ! cart->sph tables, column-major (ncart, nsph) per l
   integer(is)              :: c2s_off(0:15) = 0
@@ -90,11 +93,13 @@ contains
     c2s(1:nc2s) = c2sm
     c2s_off(0:lmax) = c2soff(0:lmax)
     allocate(sh_xyz(3,nbas), sh_l(nbas), sh_np(nbas), sh_nc(nbas), sh_pe(nbas), sh_pc(nbas), sh_tmax(nbas))
+    allocate(sh_atm(nbas))
     npmax_b = 0
     ncmax_b = 0
     n = 0
     do ish = 1, nbas
        ia = bas(1,ish) + 1
+       sh_atm(ish) = ia
        sh_l(ish)  = bas(2,ish)
        sh_np(ish) = bas(3,ish)
        sh_nc(ish) = bas(4,ish)
@@ -127,6 +132,7 @@ contains
     if (allocated(aoloc_b)) deallocate(aoloc_b)
     if (allocated(c2s)) deallocate(c2s)
     if (allocated(sh_xyz)) deallocate(sh_xyz, sh_l, sh_np, sh_nc, sh_pe, sh_pc, sh_tmax)
+    if (allocated(sh_atm)) deallocate(sh_atm)
     nbas_b = 0
     nao_b = 0
   end subroutine gto_free
@@ -303,19 +309,218 @@ contains
   end subroutine gto_eval
 
 !######################################################################
+! gto_eval2: as gto_eval for deriv = 0, 1 or 2 (1, 4 or 10 components;
+! the second derivatives in the order xx, xy, xz, yy, yz, zz), for small
+! batches of points (work arrays on the stack). The angular transform is
+! applied once per shell to the monomials m = x^lx y^ly z^lz and their
+! derivatives; the contractions combine them with the radial factors
+! R = sum c e, R1 = sum -2a c e, R2 = sum 4a^2 c e:
+!   d_x chi  = (d_x m) R + m x R1
+!   d_xy chi = (d_xy m) R + ((d_x m) y + (d_y m) x) R1 + m x y R2
+!   d_xx chi = (d_xx m) R + 2 (d_x m) x R1 + m (R1 + x^2 R2)
+!######################################################################
+  subroutine gto_eval2(np, x, y, z, nsh, shl, deriv, ld, ncol, ao)
+
+    integer(is), intent(in) :: np, nsh, shl(nsh), deriv, ld, ncol
+    real(dp), intent(in)    :: x(np), y(np), z(np)
+    real(dp), intent(out)   :: ao(ld,ncol,*)
+
+    ! derivative orders of the monomial per component
+    integer(is), parameter :: ox(10) = [0, 1, 0, 0, 2, 1, 1, 0, 0, 0]
+    integer(is), parameter :: oy(10) = [0, 0, 1, 0, 0, 1, 0, 2, 1, 0]
+    integer(is), parameter :: oz(10) = [0, 0, 0, 1, 0, 0, 1, 0, 1, 2]
+
+    real(dp) :: dx(np), dy(np), dz(np), r2(np), e(np), m1(np)
+    real(dp) :: rad(np,ncmax_b), rad1(np,ncmax_b), rad2(np,ncmax_b)
+    real(dp) :: xp(np,0:lmax_b,0:2), yp(np,0:lmax_b,0:2), zp(np,0:lmax_b,0:2)
+    real(dp) :: tm(np,(lmax_b+1)*(lmax_b+2)/2,10)
+    real(dp) :: xr(np), yr(np), zr(np), sxx(np), syy(np), szz(np), sxy(np), sxz(np), syz(np)
+    integer(is) :: s, ish, l, npr, nct, nc, nf, col, p, k, g, ic, lx, ly, lz, m, t, ncomp, mm, off, cb
+    real(dp)    :: a, c, f
+
+    ncomp = 1
+    if (deriv == 1) ncomp = 4
+    if (deriv >= 2) ncomp = 10
+
+    col = 0
+    do s = 1, nsh
+       ish = shl(s)
+       l   = sh_l(ish)
+       npr = sh_np(ish)
+       nct = sh_nc(ish)
+       nc  = ncart(l)
+       nf  = nfun(l)
+       do g = 1, np
+          dx(g) = x(g) - sh_xyz(1,ish)
+          dy(g) = y(g) - sh_xyz(2,ish)
+          dz(g) = z(g) - sh_xyz(3,ish)
+          r2(g) = dx(g)*dx(g) + dy(g)*dy(g) + dz(g)*dz(g)
+       enddo
+       ! contracted radial factors
+       rad(:,1:nct) = 0.0_dp
+       if (deriv > 0) rad1(:,1:nct) = 0.0_dp
+       if (deriv > 1) rad2(:,1:nct) = 0.0_dp
+       do p = 1, npr
+          a = env_b(sh_pe(ish)+p)
+          do g = 1, np
+             e(g) = exp(-min(a*r2(g), 700.0_dp))
+          enddo
+          do k = 1, nct
+             c = env_b(sh_pc(ish)+(k-1)*npr+p)
+             do g = 1, np
+                rad(g,k) = rad(g,k) + c*e(g)
+             enddo
+             if (deriv > 0) then
+                f = -2.0_dp*a*c
+                do g = 1, np
+                   rad1(g,k) = rad1(g,k) + f*e(g)
+                enddo
+             endif
+             if (deriv > 1) then
+                f = 4.0_dp*a*a*c
+                do g = 1, np
+                   rad2(g,k) = rad2(g,k) + f*e(g)
+                enddo
+             endif
+          enddo
+       enddo
+       ! powers and their first and second derivatives
+       do g = 1, np
+          xp(g,0,0) = 1.0_dp
+          yp(g,0,0) = 1.0_dp
+          zp(g,0,0) = 1.0_dp
+       enddo
+       do m = 1, l
+          do g = 1, np
+             xp(g,m,0) = xp(g,m-1,0)*dx(g)
+             yp(g,m,0) = yp(g,m-1,0)*dy(g)
+             zp(g,m,0) = zp(g,m-1,0)*dz(g)
+          enddo
+       enddo
+       if (deriv > 0) then
+          do m = 1, l
+             f = real(m,dp)
+             do g = 1, np
+                xp(g,m,1) = f*xp(g,m-1,0)
+                yp(g,m,1) = f*yp(g,m-1,0)
+                zp(g,m,1) = f*zp(g,m-1,0)
+             enddo
+          enddo
+       endif
+       if (deriv > 1) then
+          do m = 2, l
+             f = real(m*(m-1),dp)
+             do g = 1, np
+                xp(g,m,2) = f*xp(g,m-2,0)
+                yp(g,m,2) = f*yp(g,m-2,0)
+                zp(g,m,2) = f*zp(g,m-2,0)
+             enddo
+          enddo
+       endif
+       ! transformed monomials and derivatives (libcint order of the
+       ! Cartesian components)
+       tm(:,1:nf,1:ncomp) = 0.0_dp
+       off = c2s_off(l)
+       ic = 0
+       do lx = l, 0, -1
+          do ly = l-lx, 0, -1
+             lz = l - lx - ly
+             ic = ic + 1
+             do t = 1, ncomp
+                if (lx < ox(t) .or. ly < oy(t) .or. lz < oz(t)) cycle
+                do g = 1, np
+                   m1(g) = xp(g,lx,ox(t))*yp(g,ly,oy(t))*zp(g,lz,oz(t))
+                enddo
+                if (cart_b) then
+                   f = cart_fac(l)
+                   do g = 1, np
+                      tm(g,ic,t) = f*m1(g)
+                   enddo
+                else
+                   do mm = 1, nf
+                      f = c2s(off+(mm-1)*nc+ic)
+                      if (f /= 0.0_dp) then
+                         do g = 1, np
+                            tm(g,mm,t) = tm(g,mm,t) + f*m1(g)
+                         enddo
+                      endif
+                   enddo
+                endif
+             enddo
+          enddo
+       enddo
+       ! contractions
+       do k = 1, nct
+          cb = col + (k-1)*nf
+          if (deriv > 0) then
+             do g = 1, np
+                xr(g) = dx(g)*rad1(g,k)
+                yr(g) = dy(g)*rad1(g,k)
+                zr(g) = dz(g)*rad1(g,k)
+             enddo
+          endif
+          if (deriv > 1) then
+             do g = 1, np
+                sxx(g) = rad1(g,k) + dx(g)*dx(g)*rad2(g,k)
+                syy(g) = rad1(g,k) + dy(g)*dy(g)*rad2(g,k)
+                szz(g) = rad1(g,k) + dz(g)*dz(g)*rad2(g,k)
+                sxy(g) = dx(g)*dy(g)*rad2(g,k)
+                sxz(g) = dx(g)*dz(g)*rad2(g,k)
+                syz(g) = dy(g)*dz(g)*rad2(g,k)
+             enddo
+          endif
+          do mm = 1, nf
+             do g = 1, np
+                ao(g,cb+mm,1) = tm(g,mm,1)*rad(g,k)
+             enddo
+             if (deriv > 0) then
+                do g = 1, np
+                   ao(g,cb+mm,2) = tm(g,mm,2)*rad(g,k) + tm(g,mm,1)*xr(g)
+                   ao(g,cb+mm,3) = tm(g,mm,3)*rad(g,k) + tm(g,mm,1)*yr(g)
+                   ao(g,cb+mm,4) = tm(g,mm,4)*rad(g,k) + tm(g,mm,1)*zr(g)
+                enddo
+             endif
+             if (deriv > 1) then
+                do g = 1, np
+                   ao(g,cb+mm,5)  = tm(g,mm,5)*rad(g,k) + 2.0_dp*tm(g,mm,2)*xr(g) + tm(g,mm,1)*sxx(g)
+                   ao(g,cb+mm,6)  = tm(g,mm,6)*rad(g,k) + tm(g,mm,2)*yr(g) + tm(g,mm,3)*xr(g) &
+                        + tm(g,mm,1)*sxy(g)
+                   ao(g,cb+mm,7)  = tm(g,mm,7)*rad(g,k) + tm(g,mm,2)*zr(g) + tm(g,mm,4)*xr(g) &
+                        + tm(g,mm,1)*sxz(g)
+                   ao(g,cb+mm,8)  = tm(g,mm,8)*rad(g,k) + 2.0_dp*tm(g,mm,3)*yr(g) + tm(g,mm,1)*syy(g)
+                   ao(g,cb+mm,9)  = tm(g,mm,9)*rad(g,k) + tm(g,mm,3)*zr(g) + tm(g,mm,4)*yr(g) &
+                        + tm(g,mm,1)*syz(g)
+                   ao(g,cb+mm,10) = tm(g,mm,10)*rad(g,k) + 2.0_dp*tm(g,mm,4)*zr(g) + tm(g,mm,1)*szz(g)
+                enddo
+             endif
+          enddo
+       enddo
+       col = col + nct*nf
+    enddo
+
+  end subroutine gto_eval2
+
+!######################################################################
 ! gto_screen: shells whose values or gradients can exceed scr_cut on
 ! the np points: bound = tmax(l) sum_p max_k|c_kp| [h_l + l h_{l-1} +
 ! 2 a_p h_{l+1}], h_k = max_{r >= rmin} r^k exp(-a_p r^2), rmin = the
-! smallest distance of the points from the shell centre
+! smallest distance of the points from the shell centre; deriv = 2 adds
+! the bound of the second derivatives,
+!   l(l-1) h_{l-2} + (4 a_p l + 2 a_p) h_l + 4 a_p^2 h_{l+2}
 !######################################################################
-  subroutine gto_screen(np, x, y, z, keep)
+  subroutine gto_screen(np, x, y, z, keep, deriv)
 
     integer(is), intent(in) :: np
     real(dp), intent(in)    :: x(np), y(np), z(np)
     logical, intent(out)    :: keep(nbas_b)
+    integer(is), intent(in), optional :: deriv
 
     integer(is) :: ish, g, p, k, l, npr, nct
     real(dp)    :: rmin2, rmin, d2, a, cm, b
+    logical     :: second
+
+    second = .false.
+    if (present(deriv)) second = deriv >= 2
 
     do ish = 1, nbas_b
        rmin2 = huge(1.0_dp)
@@ -336,6 +541,10 @@ contains
           enddo
           b = b + cm*(hmax(l, a, rmin) + 2.0_dp*a*hmax(l+1, a, rmin))
           if (l > 0) b = b + cm*real(l,dp)*hmax(l-1, a, rmin)
+          if (second) then
+             b = b + cm*((4.0_dp*a*real(l,dp) + 2.0_dp*a)*hmax(l, a, rmin) + 4.0_dp*a*a*hmax(l+2, a, rmin))
+             if (l > 1) b = b + cm*real(l*(l-1),dp)*hmax(l-2, a, rmin)
+          endif
        enddo
        keep(ish) = b*sh_tmax(ish) > scr_cut
     enddo

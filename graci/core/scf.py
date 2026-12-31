@@ -23,7 +23,9 @@ from pyscf.scf import stability
 # cache of rebuilt PySCF objects (never stored on the Scf objects themselves)
 _pyscf_cache = {}
 # the packed AO DF tensor of the last SCF run per label (geometry hash,
-# array): reused by the MO integral transformation of the same geometry
+# array): reused by the MO integral transformation of the same geometry.
+# None in place of the array: not built yet (the native backend used its
+# symmetry-blocked tensor), Scf.df_tensor builds it on request
 _df_cache = {}
 
 class Scf:
@@ -56,6 +58,20 @@ class Scf:
         # neighbour shells of the Delaunay partition (1 = the paper's lists;
         # 2 adds the neighbours of neighbours, needed for planar molecules)
         self.grid_shells    = 2
+        # native backend: XC quadrature on the symmetry-unique grid points
+        # (one point per orbit of the point group; needs use_sym); false:
+        # the full grid, as without symmetry
+        self.grid_symmetry  = True
+        # native backend: gradient integrals over the symmetry-unique atom
+        # pairs and triples only (petite list; needs use_sym); false: all
+        # of them, as without symmetry. Also read by the MRSF-TDDFT
+        # gradients that are built on this SCF
+        self.grad_symmetry  = True
+        # native backend: J and K in the basis of the symmetry-adapted
+        # functions, with a DF tensor that the library builds block by
+        # block (needs use_sym); false: PySCF's DF tensor, as without
+        # symmetry
+        self.jk_symmetry    = True
         self.x2c            = False
         self.conv_tol       = 1e-8
         # orbital-gradient convergence threshold (None: PySCF's default,
@@ -72,6 +88,11 @@ class Scf:
         self.backend        = 'pyscf'
         # memory (GB) for the AO-value cache of the native backend
         self.mem_budget     = 2.0
+        # nuclear gradient of the SCF energy (native backend only), with
+        # the response of the quadrature grid (points and weights move
+        # with the atoms) for DFT
+        self.gradient       = False
+        self.grid_response  = True
         
         # computed quantities
         self.mol          = None 
@@ -95,6 +116,10 @@ class Scf:
         self.hyb          = None
         # native backend: cycles, final gradient norm, timings
         self.scf_info     = None
+        # nuclear gradient (natm, 3), Hartree/Bohr, in the frame of the
+        # PySCF molecule, and its timings/diagnostics
+        self.grad         = None
+        self.grad_info    = None
 
         # class variables
         self.valid_grids  = ['sg1_prune']
@@ -165,6 +190,7 @@ class Scf:
         # write the Cartesian coordinate to the log file
         if self.verbose:
             output.print_coords(self.mol.crds, self.mol.asym)
+            output.print_orientation(self.mol)
             
         # this is just to tell user the nature of the auxiliary basis
         if self.mol.use_df:
@@ -176,6 +202,9 @@ class Scf:
         if backend not in ('pyscf', 'native'):
             sys.exit('\n $scf backend = '+str(self.backend)+
                      ' not recognised (pyscf | native)\n')
+        if self.gradient and backend != 'native':
+            sys.exit('\n $scf gradient = true needs backend = native\n')
+        self.grad, self.grad_info = None, None
 
         if backend == 'native':
             # catch the use of XC functional aliases
@@ -196,6 +225,8 @@ class Scf:
             self.orb_ener  = res['mo_energy']
             self.nmo       = len(self.orb_occ)
             self.naux      = res['naux']
+            self.grad      = res.get('grad')
+            self.grad_info = res.get('grad_info')
             _df_cache[self.label] = (self.geom_hash(), res['cderi'])
         else:
             scf_pyscf = self.run_pyscf(pymol, guess)
@@ -244,6 +275,8 @@ class Scf:
         # print the summary of the output to file
         if self.verbose:
             output.print_scf_summary(self)
+            if self.grad is not None:
+                output.print_scf_gradient(self)
 
         # write the Molden file if requested
         if self.print_orbitals:
@@ -277,6 +310,8 @@ class Scf:
         # print the summary of the output to file
         if self.verbose:
             output.print_scf_summary(self)
+            if getattr(self, 'grad', None) is not None:
+                output.print_scf_gradient(self)
 
         # write the Molden file if requested
         if self.print_orbitals:
@@ -542,10 +577,15 @@ class Scf:
     #
     def df_tensor(self):
         """the packed AO DF tensor (naux, nao(nao+1)/2) of the last SCF
-        run of this label at the current geometry, or None"""
+        run of this label at the current geometry, or None. After a native
+        SCF with the symmetry-blocked tensor it is built here, on the
+        first request"""
         entry = _df_cache.get(self.label)
         if entry is None or entry[0] != self.geom_hash():
             return None
+        if entry[1] is None:
+            entry = (entry[0], scf_native.df_tensor(self.pyscf_obj()))
+            _df_cache[self.label] = entry
         return entry[1]
 
     #
@@ -610,12 +650,14 @@ class Scf:
         installs the libgrid quadrature grid object (GraciGrids: PySCF's
         level tables and NWChem pruning, Becke or Delaunay partition) on
         the PySCF KS object; built lazily by PySCF or explicitly by the
-        caller
+        caller. The atomic grids are laid out along the grid frame of
+        the molecule (Molecule.orient)
         """
         from graci.interfaces.grid.grid import GraciGrids
         mf.grids = GraciGrids(mf.mol, partition=str(self.grid_partition).lower(),
                               step=str(self.grid_step).lower(), adjust=str(self.grid_adjust).lower(),
-                              shells=int(self.grid_shells))
+                              shells=int(self.grid_shells),
+                              frame=getattr(self.mol, 'grid_axes', None))
         mf.grids.level = self.grid_level
         mf.grids.prune = dft.nwchem_prune
         # GRACI_GRID_BUILDER=pyscf: PySCF's own grid builder (comparisons)

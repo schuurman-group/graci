@@ -2,20 +2,44 @@
 GRaCI's native SCF backend ($scf backend = native): the SCF iterations and
 the Fock builds (DF-J, DF-K with occupied-orbital factors, XC quadrature,
 DIIS, symmetry-blocked diagonalisation) run in the Fortran library libscf
-(graci/dep/scf). PySCF supplies the basis, the DF tensor (built by the DF
-object of Scf.pyscf_obj(), so that every post-SCF consumer sees the same
-operator), the grid, the one-electron integrals, the parsed functional and
-the symmetry-adapted orbitals.
+(graci/dep/scf). PySCF supplies the basis, the grid, the one-electron
+integrals, the parsed functional and, without a point group, the DF tensor
+(built by the DF object of Scf.pyscf_obj(), so that every post-SCF consumer
+sees the same operator).
+
+With a point group (use_sym, D2h and subgroups, molecule in the standard
+orientation) the library gets the symmetry tables of the molecule
+(libsym). The gradient integrals then run over the symmetry-unique atom
+pairs and triples (petite list; $scf grad_symmetry = false switches this
+off), and the XC quadrature runs on the symmetry-unique grid points:
+the library gets one point of every orbit of the group with the weight
+m_u w_u and projects the XC matrices onto the group (libsym); the grid
+object keeps the full grid. $scf grid_symmetry = false switches this off.
+
+J and K are made in the basis of the symmetry-adapted functions: the
+library builds the DF tensor itself, block by block, from the integrals
+over the auxiliary functions on symmetry-unique atoms (scf_df_build). It is
+PySCF's tensor up to a rotation of the auxiliary index, so J and K are the
+same operators. PySCF's tensor is then made only if a later step asks for it
+(Scf.df_tensor). $scf jk_symmetry = false switches this off, and an
+auxiliary basis that is linearly dependent needs PySCF's tensor as well.
 """
 
 import os
 import sys
 import time
 import numpy as np
-from pyscf import gto
+from pyscf import df, gto
 from pyscf import scf as pyscf_scf
 from pyscf.dft import libxc
 import graci.core.libs as libs
+import graci.interfaces.scf.scf_grad as scf_grad
+import graci.interfaces.sym.sym as sym
+
+# orbital-gradient threshold when a nuclear gradient is requested and
+# conv_tol_grad is not set (the error of the gradient is linear in the
+# orbital gradient)
+CONV_TOL_GRAD_GRADIENT = 1e-6
 
 # cycles with exact spin Fock matrices before the open-row shortcut
 EXACT_UNTIL = 3
@@ -38,6 +62,8 @@ def check_input(scf_obj, mf):
         unsupported.append('lvl_shift')
     if scf_obj.damp_fac is not None:
         unsupported.append('damp_fac')
+    if scf_obj.gradient and mf.mol.has_ecp():
+        unsupported.append('gradients with effective core potentials')
     if scf_obj.xc != 'hf':
         ni = mf._numint
         xctype = ni._xc_type(scf_obj.xc)
@@ -53,17 +79,46 @@ def check_input(scf_obj, mf):
                  ', '.join(unsupported) + '\n')
 
 
+def libxc_components(xc):
+    """libxc components of the functional xc as PySCF parses it: ids,
+    families (1 LDA / 2 GGA) and coefficients"""
+    _, fn = libxc.parse_xc(xc)
+    ids = [int(f) for f, _ in fn]
+    coefs = [float(c) for _, c in fn]
+    fam = [1 if libxc.xc_type(f) == 'LDA' else 2 for f in ids]
+    return ids, fam, coefs
+
+
 def functional(scf_obj, mf):
     """libxc components (ids, families 1 LDA / 2 GGA, coefficients) and the
     exact-exchange fraction of the functional, as PySCF parses it"""
     if scf_obj.xc == 'hf':
         return [], [], [], 1.0
-    _, fn = libxc.parse_xc(scf_obj.xc)
-    ids = [int(f) for f, _ in fn]
-    coefs = [float(c) for _, c in fn]
-    fam = [1 if libxc.xc_type(f) == 'LDA' else 2 for f in ids]
+    ids, fam, coefs = libxc_components(scf_obj.xc)
     cx = float(mf._numint.rsh_and_hybrid_coeff(scf_obj.xc, spin=mf.mol.spin)[2])
     return ids, fam, coefs, cx
+
+
+def set_basis(pymol):
+    """give the library the AO basis of pymol (libcint arrays and the
+    Cartesian -> spherical tables); released by scf_free"""
+    atm = np.ascontiguousarray(pymol._atm, dtype=np.int32)
+    bas = np.ascontiguousarray(pymol._bas, dtype=np.int32)
+    env = np.ascontiguousarray(pymol._env, dtype=float)
+    aoloc = np.ascontiguousarray(pymol.ao_loc_nr(), dtype=np.int32)
+    lmax = int(bas[:, 1].max())
+    tabs, off, pos = [], np.zeros(lmax + 1, dtype=np.int32), 0
+    for l in range(lmax + 1):
+        T = np.asarray(gto.cart2sph(l), dtype=float)
+        off[l] = pos
+        tabs.append(T.ravel(order='F'))
+        pos += T.size
+    c2s = np.concatenate(tabs)
+    ierr = libs.lib_func('scf_set_basis',
+                         [pymol.natm, pymol.nbas, env.size, atm.ravel(), bas.ravel(), env,
+                          pymol.nao_nr(), aoloc, bool(pymol.cart), lmax, c2s.size, c2s, off, '', 0])
+    if ierr != 0:
+        sys.exit('\n scf_set_basis: error ' + str(ierr) + '\n')
 
 
 def df_tensor(mf):
@@ -81,6 +136,35 @@ def df_tensor(mf):
         sys.exit('\n $scf backend = native: the DF tensor does not fit in '
                  'memory\n')
     return cderi
+
+
+def df_blocked(pymol, auxmol, sym_obj):
+    """
+    the DF tensor in the basis of the symmetry-adapted functions, built in
+    the library session from the integrals over the aux functions on
+    symmetry-unique atoms (scf_df_build; after scf_set_operator and
+    scf_set_symmetry). Returns (statistics, '') or (None, reason) if the
+    full tensor has to be used
+    """
+    naux = int(auxmol.nao_nr())
+    try:
+        pimg, psgn = sym_obj.basis_tables(auxmol)
+    except sym.SymmetryError as err:
+        return None, 'auxiliary basis: ' + str(err)
+    ierr = libs.lib_func('scf_set_aux_symmetry', [naux, sym_obj.nop, pimg, psgn, 0])
+    if ierr != 0:
+        sys.exit('\n scf_set_aux_symmetry: error ' + str(ierr) + '\n')
+    atm, bas, env = scf_grad.conc_arrays(pymol, auxmol)
+    V = np.asfortranarray(auxmol.intor('int2c2e', hermi=1), dtype=float)
+    stats, ierr = libs.lib_func('scf_df_build',
+                                [pymol.natm, atm.shape[0], bas.shape[0], env.size, atm.ravel(), bas.ravel(),
+                                 env, pymol.nbas, naux, V, np.zeros(8), 0])
+    if ierr == 21:
+        return None, 'linearly dependent auxiliary basis'
+    if ierr != 0:
+        sys.exit('\n scf_df_build: error ' + str(ierr) + '\n')
+    keys = ['time_metric', 'time_int', 'time_solve', 'time_total', 'bytes', 'values', 'values_all', 'tasks']
+    return dict(zip(keys, [float(x) for x in stats])), ''
 
 
 def guess_factors(scf_obj, mf, pymol, guess, nalpha, nbeta):
@@ -124,12 +208,51 @@ def guess_factors(scf_obj, mf, pymol, guess, nalpha, nbeta):
     return X, X.shape[1]
 
 
+def symmetry_tables(pymol):
+    """
+    libsym's tables of the molecule for the library session: (Symmetry
+    object, AO tables, ''), or (None, None, reason) if the molecule has
+    no point group (reason '') or the tables cannot be made (not D2h or
+    a subgroup, not in the standard orientation)
+    """
+    grp = str(getattr(pymol, 'groupname', 'C1'))
+    if not getattr(pymol, 'symmetry', False) or grp.lower() == 'c1':
+        return None, None, ''
+    if grp not in sym.GROUPS:
+        return None, None, 'point group ' + grp + ' is not D2h or a subgroup'
+    try:
+        sym_obj = sym.Symmetry(pymol)
+        tables = sym_obj.basis_tables(pymol)
+    except sym.SymmetryError as err:
+        return None, None, str(err)
+    return sym_obj, tables, ''
+
+
+def unique_grid(scf_obj, sym_obj, grids):
+    """
+    the symmetry-unique points of the grid object for the skeleton
+    quadrature: ((indices, orbit sizes), ''), or (None, reason) when the
+    full grid has to be used (reason '' if there is no point group or
+    grid_symmetry is off)
+    """
+    status = getattr(grids, 'sym_status', 'none')
+    if not getattr(scf_obj, 'grid_symmetry', True) or status == 'none':
+        return None, ''
+    if status != 'ok' or getattr(grids, 'sym_index', None) is None:
+        return None, str(status)
+    if sym_obj is None:
+        return None, 'no symmetry tables'
+    return (grids.sym_index, grids.sym_mult), ''
+
+
 def run(scf_obj, pymol, guess):
     """
     one native SCF for the Scf object scf_obj (molecule pymol, optional
     guess Scf object). Returns a dict with 'converged' and 'info' (cycles,
     gradient norm, timings) and, if converged, mo_coeff, mo_occ,
-    mo_energy, e_tot, fock_ao, hyb, naux and the DF tensor cderi
+    mo_energy, e_tot, fock_ao, hyb, naux and the DF tensor cderi (None if
+    only the symmetry-blocked tensor of the library was made); with
+    scf_obj.gradient also grad (natm, 3) and grad_info
     """
     t_start = time.time()
     mf = scf_obj.pyscf_obj()
@@ -137,12 +260,21 @@ def run(scf_obj, pymol, guess):
     nao = pymol.nao_nr()
     nalpha, nbeta = pymol.nelec
 
-    # one-electron operators and the DF tensor
+    # point group (libsym's tables)
+    sym_obj, tables, table_note = symmetry_tables(pymol)
+    blocked = sym_obj is not None and getattr(scf_obj, 'jk_symmetry', True)
+    df_note = table_note if getattr(scf_obj, 'jk_symmetry', True) else ''
+
+    # one-electron operators and the DF tensor (cderi None: the library
+    # makes the symmetry-blocked tensor below)
     h = np.asfortranarray(mf.get_hcore(), dtype=float)
     S = np.asfortranarray(pymol.intor_symmetric('int1e_ovlp'), dtype=float)
     enuc = float(pymol.energy_nuc())
-    cderi = df_tensor(mf)
-    naux = int(mf.with_df.auxmol.nao_nr())
+    auxmol = df.addons.make_auxmol(pymol, mf.with_df.auxbasis)
+    naux = int(auxmol.nao_nr())
+    t0 = time.time()
+    cderi = None if blocked else df_tensor(mf)
+    t_df = time.time() - t0
     t_data = time.time() - t_start
 
     # near-linear dependencies (all nao orbitals are kept downstream)
@@ -152,6 +284,7 @@ def run(scf_obj, pymol, guess):
     ids, fam, coefs, cx = functional(scf_obj, mf)
     nfunc = len(ids)
     nspin = 2 if nalpha > nbeta else 1
+    unique, sym_note, ng_all = None, '', 0
     if nfunc > 0:
         ncomp = 4 if 2 in fam else 1
         grids = mf.grids
@@ -159,9 +292,24 @@ def run(scf_obj, pymol, guess):
             grids.build()
         coords = np.ascontiguousarray(grids.coords, dtype=float)
         weights = np.ascontiguousarray(grids.weights, dtype=float)
+        ng_all = int(weights.size)
+        # symmetry-unique points: one point per orbit, weight m_u w_u
+        unique, sym_note = unique_grid(scf_obj, sym_obj, grids)
+        if unique is None and sym_note == 'no symmetry tables':
+            sym_note = table_note
+        if unique is not None:
+            ng_all = int(unique[1].sum())
+            coords = np.ascontiguousarray(coords[unique[0]])
+            weights = np.ascontiguousarray(weights[unique[0]]*unique[1])
 
-    # symmetry-adapted orbitals
-    if pymol.symmetry:
+    # symmetry-adapted orbitals: libsym's, else (a group it does not have)
+    # PySCF's
+    if sym_obj is not None:
+        so_basis = sym_obj.so_basis(tables)
+        so = so_basis.matrix()
+        irrid = np.nonzero(so_basis.nso[:sym_obj.nop])[0].astype(np.int32)
+        nso = np.array(so_basis.nso[irrid], dtype=np.int32)
+    elif pymol.symmetry:
         so = np.asfortranarray(np.hstack(pymol.symm_orb), dtype=float)
         nso = np.array([b.shape[1] for b in pymol.symm_orb], dtype=np.int32)
         irrid = np.array(pymol.irrep_id, dtype=np.int32)
@@ -170,31 +318,13 @@ def run(scf_obj, pymol, guess):
         nso = np.array([nao], dtype=np.int32)
         irrid = np.array([0], dtype=np.int32)
 
-    # basis in libcint's layout and the cart->sph tables
-    atm = np.ascontiguousarray(pymol._atm, dtype=np.int32)
-    bas = np.ascontiguousarray(pymol._bas, dtype=np.int32)
-    env = np.ascontiguousarray(pymol._env, dtype=float)
-    aoloc = np.ascontiguousarray(pymol.ao_loc_nr(), dtype=np.int32)
-    lmax = int(bas[:, 1].max())
-    tabs, off, pos = [], np.zeros(lmax + 1, dtype=np.int32), 0
-    for l in range(lmax + 1):
-        T = np.asarray(gto.cart2sph(l), dtype=float)
-        off[l] = pos
-        tabs.append(T.ravel(order='F'))
-        pos += T.size
-    c2s = np.concatenate(tabs)
-
     # start factor
     X0, k0b = guess_factors(scf_obj, mf, pymol, guess, nalpha, nbeta)
     X0 = np.asfortranarray(X0, dtype=float)
 
     # library session (freed at the end: the grid and the DF pointer are
     # specific to this geometry)
-    ierr = libs.lib_func('scf_set_basis',
-                         [pymol.natm, pymol.nbas, env.size, atm.ravel(), bas.ravel(), env, nao,
-                          aoloc, bool(pymol.cart), lmax, c2s.size, c2s, off, '', 0])
-    if ierr != 0:
-        sys.exit('\n scf_set_basis: error ' + str(ierr) + '\n')
+    set_basis(pymol)
     if nfunc > 0:
         ierr = libs.lib_func('scf_set_grid',
                              [weights.size, coords.T, weights, ncomp, float(scf_obj.mem_budget), '', 0])
@@ -203,15 +333,41 @@ def run(scf_obj, pymol, guess):
     ids_a = np.array(ids if nfunc > 0 else [0], dtype=np.int32)
     fam_a = np.array(fam if nfunc > 0 else [0], dtype=np.int32)
     coef_a = np.array(coefs if nfunc > 0 else [0.0], dtype=float)
-    ierr = libs.lib_func('scf_set_operator',
-                         [nao, cderi.shape[0], h, S, enuc, cderi.T, cx, nfunc, ids_a, fam_a, coef_a,
-                          nspin, nso.size, nso, irrid, so, 0])
-    if ierr != 0:
-        sys.exit('\n scf_set_operator: error ' + str(ierr) + '\n')
+
+    def set_operator(B):
+        """the operator with the full DF tensor B, or None: no tensor yet"""
+        ierr = libs.lib_func('scf_set_operator',
+                             [nao, 0 if B is None else B.shape[0], h, S, enuc,
+                              np.zeros((1, 1), order='F') if B is None else B.T, cx, nfunc, ids_a,
+                              fam_a, coef_a, nspin, nso.size, nso, irrid, so, 0])
+        if ierr != 0:
+            sys.exit('\n scf_set_operator: error ' + str(ierr) + '\n')
+
+    set_operator(cderi)
+    # point group: tables for the petite list of the gradient integrals
+    # and, with unique grid points, the skeleton quadrature
+    if sym_obj is not None:
+        ierr = libs.lib_func('scf_set_symmetry',
+                             [sym_obj.code, nao, sym_obj.nop, tables[0], tables[1], pymol.natm,
+                              sym_obj.img, 1 if unique is not None else 0, 0])
+        if ierr != 0:
+            sys.exit('\n scf_set_symmetry: error ' + str(ierr) + '\n')
+    # the DF tensor in the symmetry-adapted basis, else PySCF's
+    df_stats = None
+    if blocked:
+        t0 = time.time()
+        df_stats, df_note = df_blocked(pymol, auxmol, sym_obj)
+        if df_stats is None:
+            cderi = df_tensor(mf)
+            set_operator(cderi)
+        t_df = time.time() - t0
+        t_data += t_df if df_stats is None else 0.0
 
     conv_tol_grad = scf_obj.conv_tol_grad
     if conv_tol_grad is None:
         conv_tol_grad = np.sqrt(scf_obj.conv_tol)
+        if scf_obj.gradient:
+            conv_tol_grad = min(conv_tol_grad, CONV_TOL_GRAD_GRADIENT)
     diis_space = scf_obj.diis_space if scf_obj.diis_space > 0 else 14
     diis_start = scf_obj.diis_start if scf_obj.diis_start is not None else 1
     opts = np.array([scf_obj.conv_tol, conv_tol_grad, scf_obj.max_iter, diis_space,
@@ -231,6 +387,14 @@ def run(scf_obj, pymol, guess):
                     ener, info, 0])
     t_run = time.time() - t0
     t = libs.lib_func('scf_timings', [np.zeros(16)])
+    ts = libs.lib_func('scf_sym_stats', [np.zeros(8)])
+    # nuclear gradient of the converged state, while the library still
+    # holds it (occupied-orbital slab, grid, functional)
+    grad, grad_info = None, None
+    if ierr == 0 and info[0] == 1 and scf_obj.gradient:
+        petite = sym_obj if getattr(scf_obj, 'grad_symmetry', True) else None
+        grad, grad_info = scf_grad.gradient(scf_obj, mf, pymol, auxmol, cderi, Fa, Fb, unique=unique,
+                                            petite=petite)
     libs.lib_func('scf_free', [])
     if ierr != 0:
         sys.exit('\n scf_run: error ' + str(ierr) + '\n')
@@ -242,12 +406,31 @@ def run(scf_obj, pymol, guess):
               'gradient_norm'  : float(ener[6]),
               'delta_e'        : float(ener[7]),
               'time_run'       : float(t_run),
+              # PySCF data, with the DF tensor if PySCF made it; the DF
+              # tensor: seconds, whether it is the symmetry-blocked one of
+              # the library or why not, bytes
               'time_data'      : float(t_data),
+              'time_df'        : float(t_df),
+              'df_blocked'     : bool(df_stats is not None),
+              'df_note'        : str(df_note),
+              'df_bytes'       : float(df_stats['bytes'] if df_stats is not None else cderi.nbytes),
               'time_j'         : float(t[0]),
               'time_k'         : float(t[1]),
               'time_xc'        : float(t[3]),
               'ao_cache'       : bool(t[13] > 0.5),
-              'min_overlap_eig': float(smin)}
+              'min_overlap_eig': float(smin),
+              # XC quadrature: points used, points of the full grid,
+              # unique points (skeleton quadrature) or the reason why not
+              'grid_points'    : int(t[11]),
+              'grid_points_all': int(ng_all),
+              'grid_unique'    : bool(unique is not None),
+              'grid_group'     : str(sym_obj.group) if sym_obj is not None else '',
+              'grid_note'      : str(sym_note),
+              'time_sym'       : float(ts[0]),
+              'sym_projections': int(ts[1]),
+              'sym_resid'      : float(ts[3]),
+              'start_projected': int(info[4]),
+              'start_dev'      : float(ts[4])}
     if not info_d['converged']:
         return {'converged': False, 'info': info_d}
 
@@ -266,4 +449,6 @@ def run(scf_obj, pymol, guess):
             'hyb'      : hyb,
             'naux'     : naux,
             'cderi'    : cderi,
+            'grad'     : grad,
+            'grad_info': grad_info,
             'info'     : info_d}

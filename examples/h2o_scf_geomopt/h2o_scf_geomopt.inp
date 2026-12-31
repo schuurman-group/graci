@@ -1,0 +1,67 @@
+# Analytic nuclear gradient of the SCF ground state and geometry
+# optimisation of water (PBE0/def2-SVP) with the native SCF backend.
+#
+# $scf gradient = true computes the gradient of the SCF energy after
+# convergence (backend = native only: RHF/ROHF and RKS/ROKS with LDA, GGA
+# and global hybrid functionals, density fitting, no effective core
+# potentials). It is printed in Hartree/Bohr, stored with the section in
+# the checkpoint file and can be written to a file with
+#   gextract h2o_scf_geomopt.chkpt.h5 -grad <label of the $scf section>
+# The gradient is the exact derivative of the energy that the SCF
+# reports: the auxiliary basis moves with the atoms and, with
+# grid_response = true (the default), so do the quadrature points and
+# their weights. grid_response = false gives the fixed-grid gradient.
+# With gradient = true the default orbital-gradient threshold of the SCF
+# is 1e-6 (the error of the gradient is linear in it); set conv_tol_grad
+# to change it.
+#
+# $geomopt optimises the geometry of an $scf section (method_label; the
+# only one if absent) and switches its gradient on. Steps are taken in
+# redundant internal coordinates (coordinates = internal, default) or in
+# Cartesian coordinates (coordinates = cartesian) with a trust radius
+# (trust_radius, trust_min, trust_max), a model Hessian (hess_guess =
+# lindh | unit) and BFGS updates (hess_update = bfgs | none). Convergence:
+# conv_grad_max and conv_grad_rms (Hartree/Bohr) together with either
+# conv_step_max and conv_step_rms (Bohr) or conv_energy (Hartree). The
+# geometries are written to geomopt_<label>.xyz (traj_file); the SCF
+# objects of the final geometry are stored in the checkpoint file with
+# the labels <label>_<label of the $geomopt section>. Sections that use
+# the same $scf section see the input geometry.
+#
+# With point-group symmetry (use_sym = True, or sym_grp) the molecule is
+# first moved into the standard orientation of its point group (printed
+# with the coordinates; the trajectory and the gradients refer to it) and
+# the search stays in the point group of the input geometry: the group,
+# with its axes, is kept for all steps, and each new geometry is
+# projected onto it. The XC quadrature then runs on the symmetry-unique
+# grid points ($scf grid_symmetry = false: on the full grid), J and K are
+# built in the basis of the symmetry-adapted functions ($scf jk_symmetry =
+# false: with the full density-fitting tensor) and the derivative
+# integrals of the gradient run over the symmetry-unique atom pairs and
+# triples ($scf grad_symmetry = false: over all of them). The
+# stationary point found is then a minimum within that point group only:
+# it can be a saddle point for displacements that lower the symmetry
+# (triplet formaldehyde started planar in C2v stays planar; its minimum
+# is pyramidal). Start from a distorted geometry without symmetry to
+# check. The start geometry here has no symmetry.
+
+$molecule section
+ O   0.000000000   0.000000000   0.000000000
+ H   0.000000000   0.850000000   0.620000000
+ H   0.050000000  -0.700000000   0.560000000
+ basis   = def2-svp
+ use_sym = False
+$end
+
+$scf section
+ charge   = 0
+ mult     = 1
+ xc       = pbe0
+ backend  = native
+ gradient = true
+$end
+
+$geomopt section
+ label    = opt
+ max_iter = 30
+$end

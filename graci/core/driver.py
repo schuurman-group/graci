@@ -75,6 +75,8 @@ class Driver:
 
         if any(type(obj).__name__ == 'Mrsftddft' for obj in ci_objs):
             libs.lib_load('mrsf')
+            # the derivative-integral kernels of the MRSF gradients
+            libs.lib_load('scf')
 
         # native SCF backend
         if any(str(getattr(obj, 'backend', 'pyscf')).lower() == 'native'
@@ -110,9 +112,14 @@ class Driver:
         # request what the run at the input geometry has to provide
         opt_methods = []
         for opt_obj in opt_objs:
-            method = self.get_opt_method(opt_obj, ci_objs)
-            scf_obj = self.match_sections(method.scf_label, 'label',
-                                          scf_objs, match_all=False)
+            if getattr(opt_obj, 'method_section', 'ci') == 'scf':
+                # the optimised method is an $scf section itself
+                method = self.get_opt_method(opt_obj, scf_objs)
+                scf_obj = method
+            else:
+                method = self.get_opt_method(opt_obj, ci_objs)
+                scf_obj = self.match_sections(method.scf_label, 'label',
+                                              scf_objs, match_all=False)
             if scf_obj is None:
                 sys.exit('$'+type(opt_obj).__name__.lower()+': no $scf section '
                          'for the method section '+str(method.label))
@@ -320,21 +327,27 @@ class Driver:
             return secs[0]
 
     #
-    def get_opt_method(self, opt_obj, ci_objs):
-        """the method section named by method_label of an optimisation
-        section (None: the only method section of the input)"""
+    def get_opt_method(self, opt_obj, objs):
+        """the section named by method_label of an optimisation section
+        among the candidate sections objs (None: the only one of the
+        input)"""
 
         name = '$'+type(opt_obj).__name__.lower()
+        kind = '$scf' if getattr(opt_obj, 'method_section', 'ci') == 'scf' \
+            else 'method'
         if opt_obj.method_label is None:
-            if len(ci_objs) != 1:
-                sys.exit(name+': several method sections in the input; '
+            if len(objs) == 0:
+                sys.exit(name+': no '+kind+' section in the input')
+            if len(objs) != 1:
+                sys.exit(name+': several '+kind+' sections in the input; '
                          'name one with method_label')
-            return ci_objs[0]
+            return objs[0]
         method = self.match_sections(opt_obj.method_label, 'label',
-                                     ci_objs, match_all=False)
+                                     objs, match_all=False)
         if method is None:
             sys.exit(name+': method_label = '+str(opt_obj.method_label)+
-                     ' does not name a method section')
+                     ' does not name a'+('n ' if kind == '$scf' else ' ')+
+                     kind+' section')
         return method
 
     # 

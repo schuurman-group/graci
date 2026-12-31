@@ -9,10 +9,10 @@ for var in "$@"; do
 done
 
 #
-# Build all the libraries
+# Build all the libraries (sym first: the SCF library links it)
 #
 topdir=`pwd`
-for lib in grid overlap bitci mrsf; do
+for lib in sym grid overlap bitci mrsf; do
 
     cd $lib
 

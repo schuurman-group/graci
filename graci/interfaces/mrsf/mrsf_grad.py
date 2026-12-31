@@ -259,10 +259,6 @@ def zvec_reset_timings():
     libs.lib_func('mrsf_zvec_reset_timings', ())
 
 
-def aograd_free():
-    libs.lib_func('mrsf_aograd_free', ())
-
-
 def reffam(cx, dq, occH, dims):
     """B-space families (Ghh, g) of the ROKS reference two-electron energy"""
     nocca, nvirb, naux = dims

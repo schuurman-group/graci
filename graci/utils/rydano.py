@@ -71,7 +71,9 @@ class Rydano():
         if self.origin is None:
             ryd_origin = np.asarray(ion_mol.nuc_charge_center())
         else:
-            ryd_origin = self.origin 
+            # given in the frame of the input: follows the molecule to
+            # the standard orientation
+            ryd_origin = np.asarray(mol.to_oriented(self.origin))
 
         # if the rydberg basis origin is distinct from any atoms,
         # add a ghost atom, else, append basis set of atom at
