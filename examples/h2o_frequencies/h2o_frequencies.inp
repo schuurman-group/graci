@@ -1,0 +1,61 @@
+# Geometry optimisation of the SCF ground state of water (PBE0/def2-SVP),
+# then harmonic frequencies, normal modes and IR intensities at the final
+# geometry, in one input.
+#
+# $frequencies: method_label names an $scf section, whose Hessian and
+# gradient are then switched on, or the final geometry of a $geomopt
+# section as <$scf label>_<$geomopt label> (here pbe0_opt). In the second
+# case the SCF is repeated there from its converged orbitals, with the
+# Hessian. method_label is not needed if there is one $scf section and no
+# $geomopt. Frequencies need the native SCF backend (the default).
+#
+# The output has, for every mode, the frequency (imaginary ones with an i),
+# the irrep in the point group of the calculation (D2h or a subgroup), the
+# reduced mass, the force constant, the derivative of the dipole moment and
+# the IR intensity, then the zero-point energy and the displacements. The
+# frequencies of the translations and rotations before their projection
+# show how well the geometry is optimised.
+#
+# Files: freq_<label>.molden (normal modes for viewers) and freq_<label>.xyz
+# (one frame per mode, Angstrom, with the displacements). Everything is
+# stored in the checkpoint file and can be written again with
+#   gextract h2o_frequencies.chkpt.h5 -freq <label>
+#
+# Masses are the average atomic masses. masses = [[2 2.0141]] changes them
+# atom by atom (atom number, mass in amu). The Hessian does not depend on
+# them: for other isotopes run a second input with the same checkpoint
+# file, without $geomopt, and
+#   $scf section
+#    label   = pbe0_opt
+#    restart = true
+#   $end
+#   $frequencies section
+#    label   = hdo
+#    masses  = [[2 2.0141]]
+#   $end
+# which takes the stored Hessian.
+
+$molecule section
+ O   0.000000000   0.000000000   0.000000000
+ H   0.000000000   0.757000000   0.586000000
+ H   0.000000000  -0.757000000   0.586000000
+ basis   = def2-svp
+ use_sym = True
+$end
+
+$scf section
+ label    = pbe0
+ charge   = 0
+ mult     = 1
+ xc       = pbe0
+$end
+
+$geomopt section
+ label        = opt
+ method_label = pbe0
+$end
+
+$frequencies section
+ label        = freq
+ method_label = pbe0_opt
+$end

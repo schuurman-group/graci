@@ -403,7 +403,7 @@ def run(scf_obj, pymol, guess):
     mo_energy, e_tot, fock_ao, hyb, naux and the DF tensor cderi (None if
     only the symmetry-blocked tensor of the library was made); with
     scf_obj.gradient also grad (natm, 3) and grad_info, with
-    scf_obj.hessian hess (3 natm, 3 natm) and hess_info
+    scf_obj.hessian hess (3 natm, 3 natm), dip_grad (3 natm, 3) and hess_info
     """
     t_start = time.time()
     mf = scf_obj.pyscf_obj()
@@ -523,11 +523,11 @@ def run(scf_obj, pymol, guess):
         grad, grad_info = scf_grad.gradient(scf_obj, mf, pymol, auxmol, cderi, Fa, Fb, unique=unique,
                                             petite=petite)
     # nuclear Hessian, likewise
-    hess, hess_info = None, None
+    hess, dip_grad, hess_info = None, None, None
     if ierr == 0 and info[0] == 1 and scf_obj.hessian:
         petite = sym_obj if getattr(scf_obj, 'grad_symmetry', True) else None
-        hess, hess_info = scf_hess.hessian(scf_obj, mf, pymol, auxmol, cderi, Fa, Fb, unique=unique,
-                                           petite=petite, group=sym_obj)
+        hess, dip_grad, hess_info = scf_hess.hessian(scf_obj, mf, pymol, auxmol, cderi, Fa, Fb, unique=unique,
+                                                     petite=petite, group=sym_obj)
     if ierr == 0 and info[0] == 1 and df_stats is not None:
         libs.lib_func('scf_free_session', [])
         _kept.update(key=tensor_key(scf_obj), sym=sym_obj, aux=sym_obj.so_basis(df_stats['aux_tables']))
@@ -589,5 +589,6 @@ def run(scf_obj, pymol, guess):
             'grad'     : grad,
             'grad_info': grad_info,
             'hess'     : hess,
+            'dip_grad' : dip_grad,
             'hess_info': hess_info,
             'info'     : info_d}

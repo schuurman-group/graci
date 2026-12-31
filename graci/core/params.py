@@ -279,6 +279,14 @@ geomopt_kword   = {'method_label'      : str,
 
 #----------------------------------------------------
 
+# harmonic frequencies of the SCF state
+frequencies_kword = {'method_label'    : str,
+                     'masses'          : float,
+                     'verbose'         : bool,
+                     'label'           : str}
+
+#----------------------------------------------------
+
 # used to parameterize new Hamiltonians
 parameterize_kword = {'label'          : str,     
                       'job_type'       : str,
@@ -310,8 +318,9 @@ ci_objs      = ['Dftmrci', 'Dftmrci2', 'Mrsftddft']
 postci_objs  = ['Spinorbit']
 si_objs      = ['Transition', 'Overlap', 'Dyson']
 opt_objs     = ['Meciopt', 'Geomopt']
+freq_objs    = ['Frequencies']
 support_objs = ['Bitciwfn','Moments', 'Cigroup']
-valid_objs   = base_objs + ci_objs + postci_objs + si_objs + opt_objs
+valid_objs   = base_objs + ci_objs + postci_objs + si_objs + opt_objs + freq_objs
 
 # maximum number of processors: we set this as a distinct variable, since
 # we can't depend on mpirun/mpiexec -n X, since spawn-based parallelism
@@ -331,6 +340,7 @@ kwords = {'Molecule'     : molecule_kword,
           'Overlap'      : overlap_kword,
           'Dyson'        : dyson_kword,
           'Meciopt'      : meciopt_kword,
-          'Geomopt'      : geomopt_kword}
+          'Geomopt'      : geomopt_kword,
+          'Frequencies'  : frequencies_kword}
 
 

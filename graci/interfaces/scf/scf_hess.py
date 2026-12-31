@@ -4,10 +4,12 @@ RHF/ROHF and RKS/ROKS (LDA, GGA, global hybrids) with density fitting. The
 kernels are in libscf (graci/dep/scf/src/hess and src/response): integrals
 with first and second derivatives from libcint, contracted as they are
 made, the XC terms from the orbitals on the grid, and the first-order
-orbitals of all displacements of an irrep from one shared subspace. This
-module supplies what the library takes from PySCF and libgrid
-(scf_grad.library_arrays) and adds the second derivatives of the quadrature
-weights (libgrid).
+orbitals of all displacements of an irrep from one shared subspace. An
+electric field takes part in these equations as three more vectors, which
+gives the derivatives of the dipole moment (IR intensities) and the static
+polarizability with the accuracy of the Hessian. This module supplies what
+the library takes from PySCF and libgrid (scf_grad.library_arrays) and adds
+the second derivatives of the quadrature weights (libgrid).
 
 The Hessian is that of the energy the SCF reports: the auxiliary basis and,
 with grid_response = true, the grid points and weights move with the atoms.
@@ -43,13 +45,15 @@ ERRORS.update({15: 'the grid of the Hessian differs from the grid of the SCF',
                18: 'the overlap matrix is not positive definite'})
 
 
-def hessian(scf_obj, mf, pymol, auxmol, cderi, Fa, Fb, unique=None, petite=None, group=None):
+def hessian(scf_obj, mf, pymol, auxmol, cderi, Fa, Fb, unique=None, petite=None, group=None, field=True):
     """
     Hessian (3 natm, 3 natm), Hartree/Bohr^2, coordinates x1 y1 z1 x2 ... in
     the frame of pymol, of the SCF state that libscf holds (call between
-    scf_run and scf_free), and a dict of timings and diagnostics. Arguments
-    as in scf_grad.gradient; group: the sym.Symmetry object of the molecule
-    (needed with unique).
+    scf_run and scf_free), derivatives of the dipole moment (3 natm, 3), e,
+    and a dict of timings, diagnostics and the static polarizability (a.u.).
+    Arguments as in scf_grad.gradient; group: the sym.Symmetry object of the
+    molecule (needed with unique); field = False: only the Hessian (the
+    dipole derivatives are then None; for tests).
     """
     t_start = time.time()
     natm = pymol.natm
@@ -68,15 +72,23 @@ def hessian(scf_obj, mf, pymol, auxmol, cderi, Fa, Fb, unique=None, petite=None,
 
     tol = HESS_TOL if scf_obj.hess_tol is None else float(scf_obj.hess_tol)
     opts = np.array([0.0 if petite is None else 1.0, 0.0, 0.0, 0.0, 0.0, 1.0 if wresp else 0.0, tol, 0.0])
+    # integrals (n,m,F) of r_F and (n,m,a,F) of <m|r_F d_a n>
+    nao = pymol.nao_nr()
+    dip = np.zeros((nao, nao, 12) if field else (1, 1, 1), order='F')
+    if field:
+        dip[:, :, :3] = pymol.intor('int1e_r', comp=3).T
+        dip[:, :, 3:] = pymol.intor('int1e_irp', comp=9).T
+    dmu, polar = np.zeros((3, 3*natm), order='F'), np.zeros((3, 3), order='F')
     ka = max(pymol.nelec)
     parts = np.zeros((3*natm, 3*natm, 16), order='F')
     qxc = np.zeros(max(ng, 1))
-    x1 = np.zeros((pymol.nao_nr(), ka, 3*natm), order='F')
+    x1 = np.zeros((nao, ka, 3*natm), order='F')
     th = np.zeros(48)
     t_setup = time.time() - t_start
-    (parts, qxc, x1, th, ierr) = libs.lib_func(
+    (parts, qxc, x1, dmu, polar, th, ierr) = libs.lib_func(
         'scf_hessian', [natm, atm.shape[0], bas.shape[0], env.size, atm.ravel(), bas.ravel(), env, pymol.nbas,
-                        naux, L, zc, Fa, Fb, ng, own, w1, opts, parts, qxc, x1, th, 0])
+                        naux, L, zc, Fa, Fb, ng, own, w1, 3 if field else 0, dip, opts, parts, qxc, x1,
+                        dmu, polar, th, 0])
     if ierr == 19:
         sys.exit('\n $scf hessian: about {:.1f} GB of memory needed, {:.1f} GB free\n'.format(th[45], th[46]))
     if ierr != 0:
@@ -130,4 +142,10 @@ def hessian(scf_obj, mf, pymol, auxmol, cderi, Fa, Fb, unique=None, petite=None,
             'sum_rule'      : float(np.abs(hess.reshape(natm, 3, 3*natm).sum(axis=0)).max()),
             'asymmetry'     : asym,
             'parts_max'     : [float(np.abs(parts[:, :, i]).max()) for i in range(len(PARTS))]}
-    return hess, info
+    if not field:
+        return hess, None, info
+    dip_grad = np.array(dmu).T
+    info['polarizability'] = (0.5*(polar + polar.T)).tolist()
+    # largest deviation of the sum over the atoms from charge x unit matrix
+    info['dip_sum_rule'] = float(np.abs(dip_grad.reshape(natm, 3, 3).sum(axis=0) - pymol.charge*np.eye(3)).max())
+    return hess, dip_grad, info

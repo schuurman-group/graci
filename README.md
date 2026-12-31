@@ -76,7 +76,9 @@ in the checkpoint file;
 `gextract <checkpoint file> -hess <label of the $scf section>`
 
 writes it to hess/<label>_scf as a square matrix with the coordinates in
-the order x1 y1 z1 x2 ... Frequencies and normal modes are not computed.
+the order x1 y1 z1 x2 ... The derivatives of the dipole moment and the
+static polarizability are computed with it. Frequencies and normal modes
+are made by the $frequencies section (below).
 
 hess_tol (default 1.e-4) is the threshold of the linear equations for the
 first-order orbitals, the norm of the residual of a displacement. The
@@ -88,6 +90,39 @@ function of the orbitals. $geomopt and $meciopt do not compute the Hessian
 at their steps. Before the calculation the memory it needs is estimated,
 and GRaCI stops with a message if it is not free. See
 examples/h2o_scf_hessian.
+
+## Harmonic frequencies, normal modes and IR intensities
+The $frequencies section computes them for the SCF state from the analytic
+Hessian (native backend). method_label names
+
+- an $scf section, whose hessian and gradient are then switched on (not
+  needed if there is one $scf section and no $geomopt), or
+- the final geometry of a $geomopt section, as `<$scf label>_<$geomopt
+  label>`: optimisation and frequencies in one input. The SCF is repeated
+  there from its converged orbitals, with the Hessian. If the optimisation
+  does not converge, the section is skipped with a message.
+
+Translations and rotations are projected out, and the modes are determined
+irrep by irrep; the labels are those of the point group of the calculation
+(D2h or a subgroup). The output lists frequencies (imaginary ones with an
+i), reduced masses, force constants, IR intensities, the zero-point energy
+and the displacements. It also shows the frequencies of the translations
+and rotations before their projection and warns if the geometry is not a
+stationary point (gradient above 4.5e-4 Hartree/Bohr).
+
+Masses are the average atomic masses. `masses = [[2 2.0141] [3 2.0141]]`
+changes them for single atoms (atom number, mass in amu). The Hessian does
+not depend on them: with restart = true in the $scf section the stored one
+is used. Isotopes that lower the symmetry are labelled in the subgroup
+that remains.
+
+freq_<label>.molden (for viewers) and freq_<label>.xyz (one frame per mode,
+Angstrom, with the displacements, normalised to one) are written by the run.
+
+`gextract <checkpoint file> -freq <label of the $frequencies section>`
+
+writes both again, and a table of all results, to the directory freq. See
+examples/h2o_frequencies.
 
 ## Point-group symmetry and the orientation of the molecule
 With use_sym = True (or sym_grp) in the $molecule section the molecule is

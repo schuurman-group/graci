@@ -25,6 +25,7 @@ import graci.interaction.overlap as overlap
 import graci.interaction.dyson as dyson
 import graci.opt.meciopt as meciopt
 import graci.opt.geomopt as geomopt
+import graci.properties.frequencies as frequencies
 import graci.utils.rydano as rydano
 import graci.io.output as output
 

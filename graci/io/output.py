@@ -5,6 +5,7 @@ import ctypes
 import os as os
 import numpy as np
 from contextlib import contextmanager
+from pyscf.lib import param
 import graci.utils.constants as constants
 import graci.utils.timing as timing
 import graci.core.params as params
@@ -332,9 +333,17 @@ def print_scf_hessian(scf):
                 outfile.write('\n   ' + lbl[i] + ' ' +
                               ''.join(['{:13.7f}'.format(round(scf.hess[i, j], 7) + 0.) for j in cols if j <= i]))
         outfile.write('\n\n   |sum over atoms| {:.1e}, asymmetry {:.1e}'.format(info['sum_rule'], info['asymmetry']))
-        outfile.write('\n   linear equations: {:d} iterations, {:d} products for {:d} displacements, '
-                      'residual {:.1e} (hess_tol {:.0e})'.format(info['iterations'], info['products'], n,
-                                                                 info['residual'], info['hess_tol']))
+        if info.get('polarizability') is not None:
+            pol = info['polarizability']
+            outfile.write('\n   derivatives of the dipole moment: |sum over atoms - charge| {:.1e}'.format(info['dip_sum_rule']))
+            outfile.write('\n   static polarizability (a.u.): ' + ', '.join([
+                          '{} {:.4f}'.format('xyz'[a]+'xyz'[b], round(pol[a][b], 4) + 0.)
+                          for a, b in ((0, 0), (1, 1), (2, 2), (0, 1), (0, 2), (1, 2))]))
+        outfile.write('\n   linear equations: {:d} iterations, {:d} products for {:d} displacements{:s}, '
+                      'residual {:.1e} (hess_tol {:.0e})'.format(
+                      info['iterations'], info['products'], n,
+                      ' and the electric field' if info.get('polarizability') is not None else '',
+                      info['residual'], info['hess_tol']))
         if not info['converged']:
             outfile.write('\n   WARNING: linear equations of the Hessian not converged')
         if info['negative'] > 0:
@@ -1204,6 +1213,121 @@ def write_xyz(fname, asym, crds, comment, mode):
         for A, row in enumerate(crds):
             f.write('{:<3s}'.format(asym[A]) +
                     ''.join('{:16.10f}'.format(v) for v in row) + '\n')
+
+    return
+
+#
+def print_frequencies_header(label):
+    """print the header of a $frequencies section"""
+
+    LLEN = 76
+
+    with output_file(file_names['out_file'], 'a+') as outfile:
+        title = 'Harmonic frequencies, label = '+str(label)
+        lpad = int(0.5*(max(0,LLEN-len(title))))
+        pstr = str('*'.ljust(lpad)+title)
+        pstr = pstr.ljust(LLEN-1)+'*'
+
+        outfile.write('\n\n '+str('*'*LLEN))
+        outfile.write(  '\n '+str('*'.ljust(LLEN-1))+'*')
+        outfile.write(  '\n '+str(pstr))
+        outfile.write(  '\n '+str('*'.ljust(LLEN-1))+'*')
+        outfile.write(  '\n '+str('*'*LLEN))
+        outfile.write('\n')
+        outfile.flush()
+
+    return
+
+#
+def freq_str(value, width=10, digits=2):
+    """a frequency; imaginary ones (negative numbers) with an i"""
+
+    if value < 0.:
+        return '{:{w}.{d}f}i'.format(-value, w=width-1, d=digits)
+    return '{:{w}.{d}f}'.format(value, w=width, d=digits)
+
+#
+def print_frequencies(frq, grad_max):
+    """print the results of a $frequencies section; grad_max: largest
+    gradient component of a stationary point"""
+
+    scf  = frq.final_method
+    natm = len(frq.asym)
+    nvib = len(frq.freq)
+
+    with output_file(file_names['out_file'], 'a+') as outfile:
+        outfile.write('\n SCF section {:s}, E = {:.10f} Eh'.format(str(scf.label), frq.energy))
+        outfile.write('\n Point group of the modes: '+str(frq.point_group).lower())
+        outfile.write('\n\n Geometry (Bohr) and masses (amu)')
+        for A in range(natm):
+            outfile.write('\n   {:3d} {:<2s}'.format(A+1, frq.asym[A]) +
+                          ''.join('{:16.8f}'.format(v) for v in frq.crds[A]) +
+                          '{:14.6f}'.format(frq.atom_masses[A]))
+
+        if frq.grad_max is None:
+            outfile.write('\n\n The gradient at this geometry is not known')
+        else:
+            outfile.write('\n\n Largest component of the gradient: {:.1e} Eh/Bohr'.format(frq.grad_max))
+            if frq.grad_max > grad_max:
+                outfile.write('\n WARNING: this is not a stationary point (gradient above {:.1e} Eh/Bohr); '
+                              'the\n frequencies depend on the coordinates and have no clear '
+                              'meaning'.format(grad_max))
+        outfile.write('\n Frequencies of the {:d} translations and rotations before their projection '
+                      '(cm-1):\n  '.format(frq.n_rigid) + ''.join(freq_str(v) for v in frq.freq_raw))
+
+        if nvib == 0:
+            outfile.write('\n\n No vibrations\n')
+            outfile.flush()
+            return
+
+        ir = frq.ir_int is not None
+        outfile.write('\n\n mode  irrep   frequency   reduced mass   force constant' +
+                      ('   |dmu/dQ|   IR intensity' if ir else ''))
+        outfile.write('\n                  (cm-1)          (amu)         (mDyne/A)' +
+                      ('     (a.u.)       (km/mol)' if ir else ''))
+        outfile.write('\n '+'-'*(82 if ir else 56))
+        for k in range(nvib):
+            outfile.write('\n {:4d}  {:<5s} {:s} {:14.4f} {:16.5f}'.format(
+                          k+1, frq.irrep[k], freq_str(frq.freq[k], 11), frq.red_mass[k], frq.force_const[k]))
+            if ir:
+                outfile.write(' {:12.5f} {:13.3f}'.format(np.linalg.norm(frq.dip_dq[k]), frq.ir_int[k]))
+        if not ir:
+            outfile.write('\n No IR intensities: the Hessian was stored without the derivatives of the dipole moment')
+        outfile.write('\n\n Imaginary frequencies: {:d}'.format(frq.n_imag))
+        outfile.write('\n Zero-point energy:     {:.7f} Eh = {:.2f} cm-1 = {:.4f} eV'.format(
+                      frq.zpe, frq.zpe*constants.au2cm, frq.zpe*constants.au2ev))
+        if frq.n_imag > 0:
+            outfile.write(' (real frequencies only)')
+
+        # displacements, six modes per block
+        outfile.write('\n\n Normal modes: displacements of the atoms, normalised to one')
+        for k0 in range(0, nvib, 6):
+            cols = range(k0, min(k0+6, nvib))
+            outfile.write('\n\n   mode     '+''.join('{:11d}'.format(k+1) for k in cols))
+            outfile.write('\n   irrep    '+''.join('{:>11s}'.format(frq.irrep[k]) for k in cols))
+            outfile.write('\n   frequency'+''.join(freq_str(frq.freq[k], 11) for k in cols))
+            for A in range(natm):
+                for c in range(3):
+                    outfile.write(('\n   {:3d} {:<2s} '.format(A+1, frq.asym[A]) if c == 0 else '\n'+10*' ') + 'xyz'[c] + ' ' +
+                                  ''.join('{:11.5f}'.format(round(frq.modes[k][A, c], 5) + 0.) for k in cols))
+        outfile.write('\n\n Files: freq_{0:s}.molden, freq_{0:s}.xyz (Angstrom)\n'.format(str(frq.label)))
+        outfile.flush()
+
+    return
+
+#
+def write_modes_xyz(fname, asym, crds, freq, irrep, modes):
+    """xyz file with one frame per normal mode: geometry crds (Bohr, written
+    in Angstrom) and the displacement of every atom"""
+
+    with open(fname, 'w') as f:
+        for k, mode in enumerate(modes):
+            f.write('{:d}\nmode {:d}, {:s}, {:s} cm-1\n'.format(len(asym), k+1, irrep[k],
+                                                               freq_str(freq[k], 1, 4).strip()))
+            for A in range(len(asym)):
+                f.write('{:<3s}'.format(asym[A]) +
+                        ''.join('{:16.10f}'.format(v*param.BOHR) for v in crds[A]) +
+                        ''.join('{:14.8f}'.format(round(v, 8) + 0.) for v in mode[A]) + '\n')
 
     return
 

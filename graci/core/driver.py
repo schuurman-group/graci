@@ -31,6 +31,7 @@ class Driver:
         postci_objs = []
         si_objs     = []
         opt_objs    = []
+        freq_objs   = []
         param_objs  = []
 
         for obj in calc_array:
@@ -48,6 +49,8 @@ class Driver:
                 si_objs.append(obj)
             elif type(obj).__name__ in params.opt_objs:
                 opt_objs.append(obj)
+            elif type(obj).__name__ in params.freq_objs:
+                freq_objs.append(obj)
             elif type(obj).__name__ == 'Parameterize':
                 param_objs.append(obj)
        
@@ -60,6 +63,7 @@ class Driver:
         self.check_labels(postci_objs)
         self.check_labels(si_objs)
         self.check_labels(opt_objs)
+        self.check_labels(freq_objs)
         
         # Load required libraries
         #-----------------------------------------------------
@@ -131,9 +135,27 @@ class Driver:
             opt_obj.prepare(method, scf_obj, mol_obj)
             opt_methods.append(method)
 
+        # Harmonic frequencies
+        # -----------------------------------------------------
+        # the $scf section of each, or the optimisation at whose final
+        # geometry they are computed; the request for the Hessian
+        freq_methods = []
+        for freq_obj in freq_objs:
+            scf_obj, opt_obj = self.get_freq_method(freq_obj, scf_objs,
+                                                    opt_objs, opt_methods)
+            mol_obj = self.match_sections(scf_obj.mol_label, 'label',
+                                          mol_objs, match_all=False)
+            if mol_obj is None and not scf_obj.restart:
+                sys.exit('$frequencies: no $molecule section for the $scf '
+                         'section '+str(scf_obj.label))
+            freq_obj.prepare(scf_obj, None if mol_obj is None else
+                             len(mol_obj.asym), optimised=opt_obj is not None)
+            freq_methods.append((str(scf_obj.label), opt_obj))
+
         # SCF Sections 
         # -----------------------------------------------------
         # match scf objects to molecule objects
+        scf_done = {}
         for scf_obj in scf_objs:
 
             # if restarting, load KS orbitals from chkpt, but
@@ -195,6 +217,10 @@ class Driver:
                 # write scf object to checkpoint file
                 if save_to_chkpt:
                     chkpt.write(scf_obj)
+
+            # the object with the results (a restarted one is not the
+            # object of the input)
+            scf_done[str(scf_obj.label)] = scf_obj
 
             # CI Sections 
             #-----------------------------------------------------
@@ -275,6 +301,28 @@ class Driver:
                     chkpt.write(obj)
                 chkpt.write(opt_obj)
 
+        # Harmonic frequencies
+        # -- of $scf sections and at the final geometries of the
+        #    optimisations
+        #------------------------------------------------------------
+        for freq_obj, (scf_label, opt_obj) in zip(freq_objs, freq_methods):
+            if opt_obj is None:
+                method = scf_done[scf_label]
+            elif opt_obj.converged:
+                method = opt_obj.final_method
+            else:
+                output.print_message('$frequencies '+str(freq_obj.label)+
+                                     ': skipped, the optimisation '+
+                                     str(opt_obj.label)+' did not converge')
+                continue
+            freq_obj.run(method, optimised=opt_obj is not None)
+            if save_to_chkpt:
+                # the Scf object of an $scf section is there already
+                if opt_obj is not None:
+                    for obj in freq_obj.result_objs():
+                        chkpt.write(obj)
+                chkpt.write(freq_obj)
+
         # Hamiltonian Parameterization
         # -- this is a special case for now
         #-------------------------------------------------------------
@@ -349,6 +397,32 @@ class Driver:
                      ' does not name a'+('n ' if kind == '$scf' else ' ')+
                      kind+' section')
         return method
+
+    #
+    def get_freq_method(self, freq_obj, scf_objs, opt_objs, opt_methods):
+        """the $scf section of a $frequencies section and, if method_label
+        names the final geometry of a $geomopt section (<scf label>_
+        <geomopt label>), that section (else None)"""
+
+        geom = [(str(method.label)+'_'+str(opt.label), method, opt)
+                for opt, method in zip(opt_objs, opt_methods)
+                if type(method).__name__ == 'Scf']
+        names = [str(scf.label) for scf in scf_objs] + [g[0] for g in geom]
+        label = freq_obj.method_label
+        if label is None and len(names) == 1:
+            label = names[0]
+        if names.count(label) != 1:
+            sys.exit('\n $frequencies '+str(freq_obj.label)+': '+
+                     ('name the $scf section or the optimised geometry with '
+                      'method_label' if label is None else 'method_label = '+
+                      str(label)+(' is ambiguous' if label in names else
+                                  ' not found'))+' (available: '+
+                     (', '.join(names) if names else 'no $scf section')+')\n')
+        for name, method, opt in geom:
+            if name == label:
+                return method, opt
+        return self.match_sections(label, 'label', scf_objs,
+                                   match_all=False), None
 
     # 
     def check_labels(self, obj_lst):

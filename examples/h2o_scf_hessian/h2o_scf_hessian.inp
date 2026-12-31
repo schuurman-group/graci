@@ -31,8 +31,9 @@
 # displacements); the keywords grid_symmetry, grad_symmetry and jk_symmetry
 # switch off their part, as for the gradient.
 #
-# $geomopt does not compute the Hessian: optimise the geometry first, then
-# run hessian = true at the optimised geometry.
+# $geomopt does not compute the Hessian. For frequencies and normal modes,
+# also at the final geometry of an optimisation, use the $frequencies
+# section (examples/h2o_frequencies).
 
 $molecule section
  O   0.000000000   0.000000000   0.000000000

@@ -133,6 +133,9 @@ class Scf:
         # x1 y1 z1 x2 ..., same frame, and its timings/diagnostics
         self.hess         = None
         self.hess_info    = None
+        # derivatives of the dipole moment with respect to the same
+        # coordinates (3 natm, 3), e (made with the Hessian)
+        self.dip_grad     = None
 
         # class variables
         self.valid_grids  = ['sg1_prune']
@@ -220,7 +223,7 @@ class Scf:
         if self.hessian and backend != 'native':
             sys.exit('\n $scf hessian = true needs backend = native\n')
         self.grad, self.grad_info = None, None
-        self.hess, self.hess_info = None, None
+        self.hess, self.hess_info, self.dip_grad = None, None, None
 
         if backend == 'native':
             # catch the use of XC functional aliases
@@ -245,6 +248,7 @@ class Scf:
             self.grad_info = res.get('grad_info')
             self.hess      = res.get('hess')
             self.hess_info = res.get('hess_info')
+            self.dip_grad  = res.get('dip_grad')
             _df_cache[self.label] = (self.geom_hash(), res['cderi'])
         else:
             scf_pyscf = self.run_pyscf(pymol, guess)

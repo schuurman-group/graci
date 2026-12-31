@@ -22,6 +22,7 @@ import graci.interaction.overlap as overlap
 import graci.interaction.dyson as dyson
 import graci.opt.meciopt as meciopt
 import graci.opt.geomopt as geomopt
+import graci.properties.frequencies as frequencies
 
 from pyscf import gto
 
@@ -45,13 +46,13 @@ def parse_input():
         run_list.extend(parse_section(obj_name, 
                                       input_file))
 
-    # an optimisation starts from one geometry
+    # an optimisation starts from one geometry, frequencies belong to one
     opt_names = [type(obj).__name__.lower() for obj in run_list
-                 if type(obj).__name__ in params.opt_objs]
+                 if type(obj).__name__ in params.opt_objs + params.freq_objs]
     if opt_names and any(type(obj).__name__ == 'Molecule' and obj.multi_geom
                          for obj in run_list):
-        sys.exit('$'+opt_names[0]+': the optimisation starts from a single '
-                 'geometry; the xyz file holds several')
+        sys.exit('$'+opt_names[0]+': the section needs a single geometry; '
+                 'the xyz file holds several')
 
     # check for multiple-geometry molecule sections
     # and create all required replicate class objects

@@ -55,6 +55,7 @@ module scf_interface
   use scf_resp_xc
   use scf_cphf
   use scf_hess
+  use scf_hess_field
   !$ use omp_lib
 
   implicit none
@@ -820,6 +821,11 @@ contains
 !   ng, own as scf_gradient; w1(3 natm,ng): first derivatives of the
 !        weights (libgrid; opts(6) = 1), on a skeleton grid with the orbit
 !        sizes
+!   nfield: 3: also the derivatives of the dipole moment and the
+!        polarizability, from an electric field as three more vectors of
+!        the linear equations (scf_hess_field); 0: only the Hessian
+!   dip(nao,nao,12): integrals <m|r_F|n> (F = x, y, z), then
+!        <m|r_F d_a n> as (n,m,a,F) (nfield = 3)
 !   parts(3 natm,3 natm,16): 1 nuclear repulsion, 2 kinetic, 3 nuclear
 !        attraction, 4 overlap, 5 3-centre, 6 2-centre terms with second
 !        derivatives of the integrals; products of first-order
@@ -834,6 +840,8 @@ contains
 !   qxc(ng): energy density rho exc per grid point
 !   x1(nao,ka,3 natm): first-order occupied orbitals (in the order of
 !        the last Fock build, closed ones first), or b^x (opts(4) = 1)
+!   dmu(3,3 natm): derivatives of the dipole moment (nuclei and
+!        electrons), polar(3,3): static polarizability (nfield = 3)
 !   th: 1 preparation, 2 3-centre second derivatives, 3 libcint in it, 4
 !        density tiles, 5 contraction (3-5: averages over the threads),
 !        6 integral values, 7 tasks, 8 largest aux tile, 9 2-centre,
@@ -857,13 +865,14 @@ contains
 ! definite; 19: not enough memory (th(46), th(47))
 !######################################################################
   subroutine scf_hessian(natm, natm_c, nbas_c, nenv_c, atm_c, bas_c, env_c, nbas_ao, naux, Lc, zc, Fa, Fb, &
-       ng, own, w1, opts, parts, qxc, x1, th, ierr) bind(c, name='scf_hessian')
+       ng, own, w1, nfield, dip, opts, parts, qxc, x1, dmu, polar, th, ierr) bind(c, name='scf_hessian')
 
-    integer(is), intent(in)  :: natm, natm_c, nbas_c, nenv_c, nbas_ao, naux, ng
+    integer(is), intent(in)  :: natm, natm_c, nbas_c, nenv_c, nbas_ao, naux, ng, nfield
     integer(is), intent(in)  :: atm_c(6,natm_c), bas_c(8,nbas_c), own(*)
     real(dp), intent(in), target :: Lc(naux,naux)
     real(dp), intent(in)     :: env_c(nenv_c), zc(natm), Fa(nao_f,nao_f), Fb(nao_f,nao_f), opts(8), w1(3*natm,*)
-    real(dp), intent(out)    :: parts(3*natm,3*natm,16), qxc(*), x1(*), th(48)
+    real(dp), intent(in)     :: dip(nao_f,nao_f,*)
+    real(dp), intent(out)    :: parts(3*natm,3*natm,16), qxc(*), x1(*), dmu(3,3*natm), polar(3,3), th(48)
     integer(is), intent(out) :: ierr
 
     real(dp), allocatable    :: gam(:,:,:), cvec(:), gpq(:,:), D(:,:), W(:,:), eps(:,:)
@@ -874,6 +883,8 @@ contains
 
     tstart = wall_time()
     parts = 0.0_dp
+    dmu = 0.0_dp
+    polar = 0.0_dp
     th = 0.0_dp
     ierr = 0
     nao = nao_f
@@ -997,8 +1008,15 @@ contains
     call cphf_set(i)
     if (i /= 0) ierr = 18
     if (ierr == 0) then
-       call cphf_solve(hx_n, hx_b, tolh, maxit, hx_z, e2, th(33:40))
+       ! the field as three more vectors
+       if (nfield == 3) then
+          call field_add(dip)
+       else
+          call field_none()
+       endif
+       call cphf_solve(hf_n, hx_b, tolh, maxit, hx_z, e2, th(33:40))
        call hess_cartesian(natm, e2, parts(1,1,15))
+       if (nfield == 3) call field_results(natm, zc, D, dip(1,1,4), e2, dmu, polar)
        th(29:30) = cp_time(1:2)
        th(31) = wall_time() - t0 - cp_time(1) - cp_time(2)
        nt = 1

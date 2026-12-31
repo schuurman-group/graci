@@ -44,6 +44,9 @@ def main():
 
     # SCF Hessians
     extract_hess(chkpt_file, extract_list)
+
+    # harmonic frequencies and normal modes
+    extract_freq(chkpt_file, extract_list)
     
     return
 
@@ -63,6 +66,7 @@ def read_cmdline():
                     '-adiabpot' : None,
                     '-grad'     : None,
                     '-hess'     : None,
+                    '-freq'     : None,
                     '-format'   : 'molden',
                     '-cutoff'   : 0,
                     '-cartao'   : 'true'}
@@ -111,7 +115,7 @@ def extract_orbitals(chkpt_file, extract_list):
 
         # these are not orbital related
         non_orb = ['-dets', '-cutoff', '-format', '-cartao',
-                   '-diabpot', '-adiabpot', '-grad', '-hess']
+                   '-diabpot', '-adiabpot', '-grad', '-hess', '-freq']
         if key in non_orb:
             continue
 
@@ -542,6 +546,52 @@ def extract_hess(chkpt_file, extract_list):
         for row in obj.hess:
             f.write(''.join(['{:18.10f}'.format(v) for v in row])+'\n')
     print('Hessian file written to '+fname)
+
+    return
+
+#
+def extract_freq(chkpt_file, extract_list):
+    """Write the results of a $frequencies section to the file
+    freq/<label>: geometry (Bohr) and masses (amu), one row per mode
+    (frequency, irrep, reduced mass, force constant, IR intensity) and the
+    displacements of the atoms in each mode, normalised to one; also
+    freq_<label>.molden and freq_<label>.xyz in the same directory"""
+
+    if extract_list['-freq'] is None:
+        return
+
+    label = extract_list['-freq']
+    names = [name for name in chkpt.contents(file_name=chkpt_file) if name.startswith('Frequencies.')]
+    cand = [n for n in names if n.split('.', 1)[1] == label]
+    if len(cand) != 1 and label == 'default':
+        cand = names
+    obj = chkpt.read(cand[0], file_name=chkpt_file, build_subobj=True) if len(cand) == 1 else None
+    if obj is None or obj.freq is None:
+        print('gextract -freq: cannot identify a $frequencies section (available: '+str(names)+')')
+        return
+    if not os.path.isdir('freq'):
+        os.mkdir('freq')
+    fname = 'freq/'+str(obj.label)
+    with open(fname, 'w') as f:
+        f.write('# harmonic frequencies, section '+str(obj.label)+', E = '+'{:.10f}'.format(obj.energy)+' Ha, '
+                'zero-point energy '+'{:.10f}'.format(obj.zpe)+' Ha\n')
+        f.write('# coordinates (Bohr), masses (amu)\n')
+        for A in range(len(obj.asym)):
+            f.write('{:3s}'.format(obj.asym[A])+''.join(['{:18.10f}'.format(v) for v in obj.crds[A]])+
+                    '{:14.6f}'.format(obj.atom_masses[A])+'\n')
+        f.write('# mode, irrep, frequency (cm-1, imaginary < 0), reduced mass (amu), force constant (mDyne/A)'+
+                ('' if obj.ir_int is None else ', IR intensity (km/mol)')+'\n')
+        for k in range(len(obj.freq)):
+            f.write('{:5d}  {:5s}{:14.4f}{:14.6f}{:14.6f}'.format(k+1, obj.irrep[k], obj.freq[k], obj.red_mass[k],
+                                                                  obj.force_const[k])+
+                    ('' if obj.ir_int is None else '{:14.4f}'.format(obj.ir_int[k]))+'\n')
+        for k in range(len(obj.freq)):
+            f.write('# mode '+str(k+1)+'\n')
+            for row in obj.modes[k]:
+                f.write(''.join(['{:14.8f}'.format(round(v, 8) + 0.) for v in row])+'\n')
+    if len(obj.freq) > 0:
+        obj.write_files('freq/')
+    print('frequency file written to '+fname)
 
     return
 

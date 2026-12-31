@@ -15,7 +15,8 @@ _symm_axes).
   Symmetry(mol)        tables of one molecule: images and orbits of the
                        atoms, images and signs of basis functions,
                        projectors (atomic vectors, matrices, columns),
-                       irreps of columns, symmetry-unique points
+                       irreps of columns, symmetry-unique points, the
+                       subgroup that respects given atom labels
   SOBasis              symmetry-adapted functions of a basis and the
                        blocks of matrices in it (Symmetry.so_basis)
   Subgroup             the operations of a Symmetry object under which
@@ -324,6 +325,38 @@ class Symmetry:
         itself
         """
         return Subgroup(self, irreps)
+
+    #
+    def restrict(self, coords, labels):
+        """
+        Symmetry object of the largest subgroup whose operations map every
+        atom onto an atom with the same label (isotopes), or this object
+        if all of them do. coords[natm, 3]: the geometry of this object.
+        The axes of the subgroup are those of the group, permuted such
+        that its rotation axis (the normal of the mirror plane of Cs) is z.
+        """
+        _, kinds = np.unique(np.asarray(labels), return_inverse=True)
+        kinds = kinds.ravel()
+        keep = [k for k in range(self.nop) if np.array_equal(kinds[self.img[:, k] - 1], kinds)]
+        if len(keep) == self.nop:
+            return self
+        # operations other than the identity: number of reversed axes, 1:
+        # mirror plane, 2: rotation, 3: inversion
+        ops = [self.ops[k] for k in keep if self.ops[k].min() < 0]
+        nrev = [int((op < 0).sum()) for op in ops]
+        rot = [op for op, n in zip(ops, nrev) if n == 2]
+        if len(ops) == 0:
+            group, z = 'C1', 2
+        elif len(ops) == 1:
+            group = {1: 'Cs', 2: 'C2', 3: 'Ci'}[nrev[0]]
+            z = 2 if group == 'Ci' else int(np.argmax(ops[0]*(1 if group == 'C2' else -1)))
+        elif len(rot) == 3:
+            group, z = 'D2', 2
+        else:
+            group = 'C2h' if 3 in nrev else 'C2v'
+            z = int(np.argmax(rot[0]))
+        axes = self.axes[[(z + 1) % 3, (z + 2) % 3, z]]
+        return Symmetry.from_geometry(group, coords, kinds + 1, self.orig, axes)
 
     #
     def unique_points(self, coords, tol=POINT_TOL):

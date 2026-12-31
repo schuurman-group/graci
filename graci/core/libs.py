@@ -437,11 +437,12 @@ scf_registry = {
     'scf_gradient'      : ['int32']*6 + ['dptr','int32','int32'] + ['dptr']*4 + ['int32','iptr'] +
                           ['dptr']*5 + ['int32'],
     # nuclear Hessian: the first 15 arguments of scf_gradient, first
-    # derivatives of the weights (3 natm,ngrid), opts, parts (3 natm,
-    # 3 natm,16), qxc (ngrid), first-order orbitals (nao,nocc,3 natm),
-    # timings, ierr
+    # derivatives of the weights (3 natm,ngrid), nfield, dipole integrals
+    # and their derivatives (nao,nao,12), opts, parts (3 natm,3 natm,16),
+    # qxc (ngrid), first-order orbitals (nao,nocc,3 natm), derivatives of
+    # the dipole moment (3,3 natm), polarizability (3,3), timings, ierr
     'scf_hessian'       : ['int32']*6 + ['dptr','int32','int32'] + ['dptr']*4 + ['int32','iptr'] +
-                          ['dptr']*6 + ['int32'],
+                          ['dptr','int32'] + ['dptr']*8 + ['int32'],
     # naux, metric factor, Fa, Fb, occupied orbitals, vectors, first-order
     # orbitals (nao,nocc,nvec), opts, orbitals (nao,nocc), first-order Fock
     # matrices (nao,nocc,nvec), timings, ierr
@@ -495,7 +496,7 @@ scf_intent = {
     'scf_df_get'        : ['in']*2 + ['out']*4,
     'scf_df_mo'         : ['in']*4 + ['out']*7,
     'scf_gradient'      : ['in']*16 + ['out']*5,
-    'scf_hessian'       : ['in']*17 + ['out']*5,
+    'scf_hessian'       : ['in']*19 + ['out']*7,
     'scf_first_order'   : ['in']*8 + ['out']*4,
     'scf_dfgrad_fam'    : ['in']*24 + ['out']*4,
     'scf_onegrad'       : ['in']*12 + ['out']*5,
