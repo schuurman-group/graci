@@ -271,6 +271,7 @@ mrsf_registry = {
     # grid module: XC kernel on factor-pair densities
     'mrsf_xc_init'        : ['int32']*7 + ['dptr']*5 + ['logical'],
     'mrsf_xc_init_grid'   : ['int32']*7 + ['dptr']*3 + ['logical'],
+    'mrsf_xc_set_symmetry' : ['int32','int32'],
     'mrsf_xc_set_ref_kernel' : ['int32','int32','dptr','dptr'],
     'mrsf_xc_g_density'   : ['dptr'],
     'mrsf_xc_probe_begin_q' : ['int32','int32','dptr','int32','int32','int32','dptr','logical','logical'],
@@ -359,6 +360,7 @@ mrsf_intent = {
     'mrsf_grad_reffam'    : ['in']*3 + ['out']*2,
     'mrsf_xc_init'        : ['in']*13,
     'mrsf_xc_init_grid'   : ['in']*11,
+    'mrsf_xc_set_symmetry' : ['in']*2,
     'mrsf_xc_set_ref_kernel' : ['in']*4,
     'mrsf_xc_g_density'   : ['out'],
     'mrsf_xc_probe_begin_q' : ['in']*9,

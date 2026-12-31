@@ -310,6 +310,9 @@ class GradientDriver:
             self.ni = mf._numint
             self.xcgrid = self.hess.xcgrid
             self.xcgrid.reset_counters()
+            self.xc_info = {'points': int(self.xcgrid.ngrid), 'all': int(self.xcgrid.ngrid_all),
+                            'group': None if self.xcgrid.sym is None else self.xcgrid.sym.group,
+                            'note': self.session.sym_note}
         # one-electron derivative integrals and the reference pieces that do
         # not go through the DF families: nuclear repulsion, the reference
         # densities, W_ref = sum_s D^s F^s D^s and the reference XC gradient
@@ -431,8 +434,9 @@ class GradientDriver:
     # ------------------------------------------------------------------
     def G_full(self, Ahh, Za, Zb, jq_add=None, KbHP=None, KbHH=None, xcfac=None):
         """G^a (all rows, columns H) and G^b (columns C) as nmo x nmo
-        matrices; xcfac = (Lfac, Rfac, rch) are the factor pairs of the
-        AO densities for the XC kernel (one vector, see mrsf_xc.XCGrid.kernel)"""
+        matrices; xcfac = (Lfac, Rfac, rch, passes) are the factor pairs of
+        the AO densities for the XC kernel (one vector) and the passes on the
+        symmetry-unique grid points, see mrsf_xc.XCGrid.kernel"""
         Ghpa, Ghpb, Ghha, Ghhb = mrsf_grad.gfock(self.x_ref, self.dims, Ahh, Za, Zb, jq_add, True, True)
         Ghpa, Ghpb, Ghha, Ghhb = Ghpa[:, :, 0], Ghpb[:, :, 0], Ghha[:, :, 0], Ghhb[:, :, 0]
         if KbHP is not None:
@@ -443,8 +447,8 @@ class GradientDriver:
         Ga[np.ix_(H, H)] = Ghha; Ga[np.ix_(P, H)] = Ghpa.T
         Gb[np.ix_(H, H)] = Ghhb; Gb[np.ix_(P, H)] = Ghpb.T
         if self.is_dft and xcfac is not None:
-            Lfac, Rfac, rch = xcfac
-            VHP, VHH = self.xcgrid.kernel(Lfac, Rfac, rch, True, True)
+            Lfac, Rfac, rch, passes = xcfac
+            VHP, VHH = self.xcgrid.kernel(Lfac, Rfac, rch, True, True, passes=[passes])
             Ga[np.ix_(H, H)] += VHH[:, :, 0, 0]; Ga[np.ix_(V, H)] += VHP[:, 2:, 0, 0].T
             Gb[np.ix_(H, H)] += VHH[:, :, 1, 0]; Gb[np.ix_(V, H)] += VHP[:, 2:, 1, 0].T
         return Ga, Gb
@@ -595,7 +599,7 @@ class GradientDriver:
             Lf = np.zeros((self.nao, self.nocca, 2, 1)); Rf = np.zeros((self.nao, self.nocca, 2, 1))
             Lf[:, :, 0, 0] = 0.5*(CH @ Ta_loc); Rf[:, :, 0, 0] = CH
             Lf[:, :, 1, 0] = 0.5*(CP @ Xt);     Rf[:, :, 1, 0] = CP @ Xt
-            xcfac = (Lf, Rf, [[1], [0]])
+            xcfac = (Lf, Rf, [[1], [0]], self.xcgrid.passes([Ta, Tb]))
         Ga, Gb = self.G_full(Ta_loc, None, None, jq_add=st['jT'], KbHP=st['KbT_HP'], KbHH=st['KbT_HH'],
                              xcfac=xcfac)
         F[:, self.H] += 2.0*Ga[:, self.H]
@@ -622,7 +626,7 @@ class GradientDriver:
             Lf = np.zeros((self.nao, self.nocca, 2, 1)); Rf = np.zeros((self.nao, self.nocca, 2, 1))
             Lf[:, :, 0, 0] = CP @ Za; Rf[:, :, 0, 0] = CH
             Lf[:, :, 1, 0] = CP @ Zb; Rf[:, :, 1, 0] = CH
-            xcfac = (Lf, Rf, [[1], [1]])
+            xcfac = (Lf, Rf, [[1], [1]], self.xcgrid.passes([Z]))
         Ga, Gb = self.G_full(None, Za, Zb, xcfac=xcfac)
         F = np.zeros((self.nmo, self.nmo))
         F[:, self.H] += 2.0*Ga[:, self.H]
@@ -671,7 +675,7 @@ class GradientDriver:
             Lf = np.zeros((self.nao, self.nocca, 2, 1)); Rf = np.zeros((self.nao, self.nocca, 2, 1))
             for s in (0, 1):
                 Lf[:, :, s, 0] = 0.5*(CH @ p_loc); Rf[:, :, s, 0] = CH
-            VHP, VHH = self.xcgrid.kernel(Lf, Rf, [[1], [1]], True, True)
+            VHP, VHH = self.xcgrid.kernel(Lf, Rf, [[1], [1]], True, True, passes=[self.xcgrid.passes([p])])
             Ga[np.ix_(H, H)] += VHH[:, :, 0, 0]; Ga[np.ix_(V, H)] += VHP[:, 2:, 0, 0].T
             Gb[np.ix_(H, H)] += VHH[:, :, 1, 0]; Gb[np.ix_(V, H)] += VHP[:, 2:, 1, 0].T
         F[:, H] += 2.0*Ga[:, H]
@@ -870,19 +874,20 @@ class GradientDriver:
         entries = [{'Xt': Xt, 'Ghh': st['Ghh'], 'Fhp': st['Fhp'], 'Yf': st['Yf'], 'g': g}] + extra
         with self.tm('fam: P_factors/AO'):
             fac = self.P_quadratic(Xt, Za, Zb, pzeta)
+            if self.is_dft:
+                sd['passes'] = self.density_passes(sd, Pa, Pb)
             P_ao = (C @ Pa @ C.T, C @ Pb @ C.T)
         return entries, W, P_ao, fac
 
-    def petite_list(self, irreps):
-        """
-        symmetry data (mrsf_dfgrad.Petite) for the integrals over the
-        symmetry-unique atom pairs and triples, for vectors that are totally
-        symmetric or belong to the given irreps; None without a point group
-        in the standard orientation, with $scf grad_symmetry = false, if an
-        orbital mixes irreps, or if only the identity is left
-        """
-        if not bool(getattr(self.scf, 'grad_symmetry', True)):
-            return None
+    def density_passes(self, sd, Pa, Pb):
+        """passes on the symmetry-unique grid points for the densities of
+        the XC gradient terms of a vector: the relaxed densities (MO)"""
+        return self.xcgrid.passes([Pa, Pb])
+
+    def symmetry_data(self):
+        """(Symmetry object, tables of the AOs and of the auxiliary
+        functions, irreps of the MOs), or None without a point group in the
+        standard orientation or if an orbital mixes irreps"""
         if not hasattr(self, '_symdata'):
             from graci.interfaces.scf import scf_native
             self._symdata = None
@@ -891,13 +896,36 @@ class GradientDriver:
                 irr, resid = S.column_irreps(self.C, ao)
                 if resid.max() <= mrsf_dfgrad.SYM_TOL:
                     self._symdata = (S, ao, S.basis_tables(self.auxmol), irr)
-        if self._symdata is None:
+        return self._symdata
+
+    def rotation_masks(self, vec_irreps):
+        """
+        rotations (lzdim, nvec) at which the right-hand side and the
+        Z-vector of every vector can have an element, if the vector is
+        totally symmetric or belongs to its irreps vec_irreps[v]; None if
+        symmetry is not used in the gradient
+        """
+        used = bool(getattr(self.scf, 'grad_symmetry', True)) or (self.is_dft and self.xcgrid.sym is not None)
+        if not used or self.symmetry_data() is None:
             return None
-        S, ao, aux, irr = self._symdata
+        S, _, _, irr = self.symmetry_data()
+        g = irr[self.Rp] ^ irr[self.Rq]
+        return np.stack([np.isin(g, S.subgroup(v).irreps) for v in vec_irreps], axis=1)
+
+    def petite_list(self, irreps):
+        """
+        symmetry data (mrsf_dfgrad.Petite) for the integrals over the
+        symmetry-unique atom pairs and triples, for vectors that are totally
+        symmetric or belong to the given irreps; None without symmetry data,
+        with $scf grad_symmetry = false, or if only the identity is left
+        """
+        if not bool(getattr(self.scf, 'grad_symmetry', True)) or self.symmetry_data() is None:
+            return None
+        S, ao, aux, irr = self.symmetry_data()
         sub = S.subgroup(irreps)
         if sub.nsym < 2:
             return None
-        return mrsf_dfgrad.Petite(sub, ao, aux, irr, self.H, self.P, self.Rp, self.Rq)
+        return mrsf_dfgrad.Petite(sub, ao, aux, irr, self.H, self.P)
 
     def petite_refused(self, dev):
         """message for vectors without the symmetry of the states"""
@@ -935,11 +963,12 @@ class GradientDriver:
         added to the generalised Fock matrix in the Z-vector right-hand
         side and the canonical multipliers (dE/dkappa convention); with
         X~ = 0 the result minus grad_ref is sum_pq extra_pq dkappa_pq/dR.
-        vec_irreps: irreps (PySCF ids) that occur in the vectors besides the
-        totally symmetric one; the derivative integrals then run over the
-        atom pairs and triples that are unique under the operations that
-        leave all of them unchanged. Default: none for the gradients of
-        states; with symmetrize = False and no vec_irreps all pairs and
+        vec_irreps: per vector the irreps (PySCF ids) that occur in it
+        besides the totally symmetric one; the Z-vector of a vector is then
+        restricted to them, and the derivative integrals run over the atom
+        pairs and triples that are unique under the operations that leave
+        all vectors unchanged. Default: none for the gradients of states;
+        with symmetrize = False and no vec_irreps all rotations, pairs and
         triples are used."""
         if (xts is not None or extra_rhs is not None) and not getattr(self, 'supports_xts', True):
             raise NotImplementedError('explicit amplitudes and extra right-hand sides '
@@ -966,28 +995,35 @@ class GradientDriver:
             if not keep_fam:
                 sd['st'] = None
             sds.append(sd)
-        # symmetry data for the symmetry-unique atom pairs and triples, if
-        # the right-hand sides have the symmetry that this needs
-        petite, dev = None, 0.0
+        # the rotations that symmetry allows for every vector and the data for
+        # the symmetry-unique atom pairs and triples, if the right-hand sides
+        # have the symmetry that this needs
+        petite, rot, dev = None, None, 0.0
         if symmetrize or vec_irreps is not None:
-            petite = self.petite_list(vec_irreps if vec_irreps is not None else [])
-        if petite is not None:
-            dev = petite.rotation_deviation(Rmat)
+            irreps = [[] for _ in states] if vec_irreps is None else vec_irreps
+            rot = self.rotation_masks(irreps)
+        if rot is not None:
+            big = np.abs(Rmat).max(axis=0)
+            off = np.abs(np.where(rot, 0.0, Rmat)).max(axis=0)
+            dev = float((off[big > 0.0]/big[big > 0.0]).max(initial=0.0))
             if dev > mrsf_dfgrad.SYM_TOL:
-                petite = self.petite_refused(dev)
+                rot = self.petite_refused(dev)
+            else:
+                petite = self.petite_list(sorted(set(g for v in irreps for g in v)))
         times['rhs'] = time.time() - t0
         # Z-vectors for all states at once. Elements that vanish by symmetry
         # are kept at zero in the right-hand sides and in every product of
         # the operator; otherwise the iterations fill them up to the size of
         # the residual or above it (indefinite orbital Hessian), and the
-        # integrals in symmetry blocks would have to treat them
+        # integrals in symmetry blocks and the XC kernel on the unique grid
+        # points would have to treat them
         t0 = time.time()
-        if petite is not None:
-            Rmat[~petite.rot] = 0.0
+        if rot is not None:
+            Rmat[~rot] = 0.0
             if zguess is not None:
                 zguess = np.array(zguess)
-                zguess[~petite.rot] = 0.0
-            mrsf_grad.zvec_set_mask(petite.rot)
+                zguess[~rot] = 0.0
+            mrsf_grad.zvec_set_mask(rot.any(axis=1))
         solver = str(self.opt.zvec_solver).lower()
         self.zvec_stats = {'solver': solver}
         if solver == 'dense':
@@ -1000,10 +1036,10 @@ class GradientDriver:
                                      'using the Python conjugate-gradient solver')
             self.zvec_stats = {'solver': 'pcg'}
             Z, info = self.solve_pcg(Rmat, self.opt.zvec_tol, self.opt.zvec_iter, x0=zguess)
-        if petite is not None:
+        if rot is not None:
             mrsf_grad.zvec_set_mask(None)
             Z = np.array(Z)
-            Z[~petite.rot] = 0.0
+            Z[~rot] = 0.0
         times['zvec'] = time.time() - t0
         if zguess is not None and self.verbose:
             if names is None:
@@ -1080,7 +1116,10 @@ class GradientDriver:
         # gradient in one pass over the grid
         t0 = time.time()
         if self.is_dft:
-            dexc_ref_probe, dexc_all = self.grad_xc_probe_multi(fac_list, gfac_list)
+            passes = [sd['passes'] for sd in sds]
+            dexc_ref_probe, dexc_all = self.grad_xc_probe_multi(fac_list, gfac_list, passes)
+            if self.xcgrid.sym is not None:
+                self.xc_info['passes'] = [p.n for p in passes]
             if self.dexc_ref is None:
                 self.dexc_ref = dexc_ref_probe
                 if self.dexc_wresp is not None:
@@ -1129,6 +1168,7 @@ class GradientDriver:
         self.debug = {'sds': sds, 'Z': Z, 'W': W_list, 'P': P_list}
         return {'zvec_stats': dict(getattr(self, 'zvec_stats', {})),
                 'petite': dict(self.petite_info),
+                'xc_points': dict(self.xc_info) if self.is_dft else None,
                 'grad': grads, 'grad_ref': self.grad_ref, 'zvec_niter': info['niter'],
                 'zvec_resid': info['resid'], 'zvec_converged': info['converged'],
                 'parts': parts, 'times': times, 'P_ao': P_list, 'zeta_max': zeta_max,
@@ -1166,8 +1206,9 @@ class GradientDriver:
         return out, resid, self.ci.scf.mol.irreplbl[irr]
 
     def pair_irreps(self, pairs):
-        """irreps of the pairs of states (products of the state irreps)"""
-        return sorted(set(int(self.ci.state_sym(I)[0]) ^ int(self.ci.state_sym(J)[0]) for I, J in pairs))
+        """irrep of every pair of states (product of the state irreps), as the
+        vec_irreps entry of its vectors"""
+        return [[int(self.ci.state_sym(I)[0]) ^ int(self.ci.state_sym(J)[0])] for I, J in pairs]
 
     def nac(self, pairs, *, divide_gap=True):
         """
@@ -1205,7 +1246,8 @@ class GradientDriver:
             xts += [XI + XJ, XI - XJ, zero]
             labels += [I, J, I]
             extra += [None, None, gam_mo[k]]
-        res = self.run(labels, xts=xts, extra_rhs=extra, symmetrize=False, vec_irreps=self.pair_irreps(pairs))
+        res = self.run(labels, xts=xts, extra_rhs=extra, symmetrize=False,
+                       vec_irreps=[g for g in self.pair_irreps(pairs) for k in range(3)])
         g = res['grad']
         gref = np.asarray(self.grad_ref)
         out = []
@@ -1278,7 +1320,7 @@ class GradientDriver:
             x0 = np.array(cols).T
         names = ['state %d' % (s + 1) for s in need] + ['pair <%d|%d>' % (I + 1, J + 1) for I, J in pairs]
         res = self.run(labels, zguess=x0, xts=xts, extra_rhs=extra, symmetrize=False, names=names,
-                       vec_irreps=self.pair_irreps(pairs))
+                       vec_irreps=[[] for s in need] + self.pair_irreps(pairs))
         g = np.asarray(res['grad'])
         gref = np.asarray(self.grad_ref)
         out = []
@@ -1483,12 +1525,13 @@ class GradientDriver:
             L[:, nocca:, 1] += add
         return L, R
 
-    def grad_xc_probe_multi(self, fac_list, gfac_list=None):
+    def grad_xc_probe_multi(self, fac_list, gfac_list=None, passes=None):
         """XC probe terms of all states and the reference XC gradient on the
         fixed grid through the library grid module (quadratic-form probe):
         fac_list holds per state (Bexp, terms) from P_quadratic, gfac_list
-        the G-density entries (Bexp_g, terms) of the extended method or None.
-        Returns (dexc_ref, [dexc_k])."""
+        the G-density entries (Bexp_g, terms) of the extended method or None,
+        passes the passes of the states on the symmetry-unique grid points
+        (density_passes). Returns (dexc_ref, [dexc_k])."""
         nst = len(fac_list)
         nocca = self.nocca
         with_g = gfac_list is not None and any(gf is not None for gf in gfac_list)
@@ -1528,18 +1571,11 @@ class GradientDriver:
                 ix[ix > nocca] += off
                 idx[:n, k, v] = ix
                 S[:n, :n, k, v] = Sm
-        if with_g:
-            with_kxc = bool(getattr(self, 'probe_with_kxc', getattr(self, 'use_kernel', False)))
-            t, tG = self.xcgrid.probe_q(Bexp, nb, idx, S, with_g=True, with_kxc=with_kxc, with_w=with_w)
-        else:
-            t = self.xcgrid.probe_q(Bexp, nb, idx, S, with_g=False)
-            tG = None
-        de = -2.0*np.add.reduceat(t, self.aoslices[:, 2], axis=0)      # (natm, 3, nst+1)
-        out = [de[:, :, v + 1] for v in range(nst)]
-        if tG is not None:
-            deG = -2.0*np.add.reduceat(tG, self.aoslices[:, 2], axis=0)
-            out = [out[v] + deG[:, :, v] for v in range(nst)]
-        return de[:, :, 0], out
+        with_kxc = with_g and bool(getattr(self, 'probe_with_kxc', getattr(self, 'use_kernel', False)))
+        de, deG = self.xcgrid.probe_atoms(Bexp, nb, idx, S, with_g=with_g, with_kxc=with_kxc, with_w=with_w,
+                                          passes=passes)
+        out = [de[v + 1] if deG is None else de[v + 1] + deG[v] for v in range(nst)]
+        return de[0], out
 
     def grad_xc_probe_multi_pyscf(self, P_list):
         """reference implementation with PySCF's grid routines (unused):

@@ -607,6 +607,11 @@ class Mrsftddft(cimethod.Cimethod):
                 sys.exit('\n ERROR: the extended MRSF-TDDFT kernel requires '
                          'the AO values cached on the grid: set mem_budget '
                          'to at least '+'{:.2f}'.format(1.05*need)+' GB')
+        if sess.xcgrid is not None and sess.xcgrid.sym is not None:
+            output.print_message('XC terms of the extended method on {:d} symmetry-unique grid points of {:d} '
+                                 '({})'.format(sess.xcgrid.ngrid, sess.xcgrid.ngrid_all, sess.xcgrid.sym.group))
+        elif sess.sym_note:
+            output.print_message('XC terms of the extended method on the full grid: ' + sess.sym_note)
         coul = 1.0 if model == 'kernel' else float(self.spc_eff[2])
         if space == 'published':
             fone = sess.fock_g(self)

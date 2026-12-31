@@ -74,6 +74,18 @@ SCF and of its nuclear gradient runs on the symmetry-unique grid points
 $scf grid_symmetry = false uses the full grid instead (the results
 agree to better than 1e-10 Hartree).
 
+The XC terms of MRSF-TDDFT follow the same keyword: the kernel of the
+extended methods, the stability check, the Z-vector equations, the
+gradients and the derivative couplings use the symmetry-unique points
+(with either SCF backend). The AO values cached on the grid shrink by
+the same factor, so that a smaller mem_budget is enough. The densities of
+a state need one pass over these points; those of a coupling between
+states of different irreps need two, one for the density and one for its
+image under an operation that changes the sign of the product of the
+two irreps. The number of points and of passes per vector is printed with
+the gradients. If an orbital does not belong to one irrep, the full grid
+is used and the output says so.
+
 The Coulomb and exchange matrices are then built in the basis of the
 symmetry-adapted functions: libscf makes the density-fitting tensor
 itself, one block per irrep of the auxiliary functions, from the

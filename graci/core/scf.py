@@ -60,7 +60,8 @@ class Scf:
         self.grid_shells    = 2
         # native backend: XC quadrature on the symmetry-unique grid points
         # (one point per orbit of the point group; needs use_sym); false:
-        # the full grid, as without symmetry
+        # the full grid, as without symmetry. Also read, with either
+        # backend, by the MRSF-TDDFT sections that are built on this SCF
         self.grid_symmetry  = True
         # native backend: gradient integrals over the symmetry-unique atom
         # pairs and triples only (petite list; needs use_sym); false: all

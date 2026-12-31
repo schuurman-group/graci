@@ -30,6 +30,17 @@
 ! values can also be streamed in from PySCF when the cache does not fit
 ! the memory budget; the probe terms (xc_probe_*) always stream the AO
 ! values with the derivatives they need.
+!
+! Point-group symmetry: the grid can be the symmetry-unique points (one
+! per orbit) with the weights times the sizes of the orbits. A sum over
+! it is the skeleton of the full sum: right for totally symmetric
+! densities after projection of the result. After xc_set_symmetry the
+! linear operators (xc_zvec, xc_kernel_cv) take care of that themselves:
+! every vector is split into its irrep parts (product of the irreps of
+! particle and hole), each part is one vector of the pass over the grid,
+! and the elements of the same irrep are kept in its result. All other
+! entries return skeleton sums: the caller (mrsf_xc.py) makes the passes
+! over sign-flipped densities and the projections.
 !**********************************************************************
 module mrsf_xcgrid
 
@@ -108,6 +119,12 @@ module mrsf_xcgrid
   ! second-derivative AO component of d_x d_c (1-based PySCF order:
   ! xx xy xz yy yz zz = 5..10)
   integer(is), parameter   :: d2idx(3,3) = reshape((/5,6,7, 6,8,9, 7,9,10/), (/3,3/))
+  ! symmetry-unique points: irreps (0-based ids, product = exclusive or) of
+  ! the hole and particle MOs; parts of a vector below part_tol times its
+  ! largest element are rounding errors and are left out
+  logical                  :: sym_on = .false.
+  integer(is), allocatable :: irrHg(:), irrPg(:)
+  real(dp), parameter      :: part_tol = 1.0e-12_dp
   ! timings
   real(dp)                 :: time_xc = 0.0_dp, time_probe = 0.0_dp
   real(dp)                 :: tcs(5) = 0.0_dp   ! closed-shell kernel: psiL, rho+wv, aow, projections, final
@@ -171,6 +188,51 @@ contains
     xc_ready = .true.
 
   end subroutine xc_init_grid
+
+!######################################################################
+! xc_set_symmetry: the grid of xc_init_grid is the set of the symmetry-
+! unique points (weights times orbit sizes); irreps of the hole and
+! particle MOs
+!######################################################################
+  subroutine xc_set_symmetry(irrH1, irrP1)
+
+    integer(is), intent(in) :: irrH1(nocca), irrP1(nvirb)
+
+    if (.not. xc_ready) call mrsf_error('xc_set_symmetry: grid not initialised')
+    if (min(minval(irrH1), minval(irrP1)) < 0 .or. max(maxval(irrH1), maxval(irrP1)) > 7) &
+         call mrsf_error('xc_set_symmetry: irrep out of range')
+    if (allocated(irrHg)) deallocate(irrHg, irrPg)
+    allocate(irrHg(nocca), irrPg(nvirb))
+    irrHg = irrH1; irrPg = irrP1
+    sym_on = .true.
+
+  end subroutine xc_set_symmetry
+
+!######################################################################
+! find_parts: the irrep parts of nvec vectors from the largest elements
+! zmax(irrep, vector): vector pv and irrep pg of every part
+!######################################################################
+  subroutine find_parts(nvec, zmax, npart, pv, pg)
+
+    integer(is), intent(in)               :: nvec
+    real(dp), intent(in)                  :: zmax(0:7,nvec)
+    integer(is), intent(out)              :: npart
+    integer(is), allocatable, intent(out) :: pv(:), pg(:)
+
+    integer(is) :: v, g
+
+    allocate(pv(8*nvec), pg(8*nvec))
+    npart = 0
+    do v = 1, nvec
+       do g = 0, 7
+          if (zmax(g,v) > part_tol*maxval(zmax(:,v))) then
+             npart = npart + 1
+             pv(npart) = v; pg(npart) = g
+          endif
+       enddo
+    enddo
+
+  end subroutine find_parts
 
 !######################################################################
 ! xc_set_ref_kernel: potentials and weighted kernel of the reference
@@ -259,6 +321,8 @@ contains
     if (allocated(aoc)) deallocate(aoc)
     if (allocated(psiH)) deallocate(psiH)
     if (allocated(CHg)) deallocate(CHg, CPg)
+    if (allocated(irrHg)) deallocate(irrHg, irrPg)
+    sym_on = .false.
     call xc_clear_hole_weights()
     call xc_clear_dgamma()
     call xc_g_free()
@@ -396,8 +460,66 @@ contains
 ! instead of 2*nocca*nvec; the beta density and projection run over the
 ! nC core rows only (the beta rows of the open shells are not used by
 ! the operator and are returned as zero).
+! On the symmetry-unique points the irrep parts of the vectors are the
+! vectors of the pass (zvec_pass).
 !######################################################################
   subroutine xc_zvec(nvec, Zab, VHP)
+
+    integer(is), intent(in) :: nvec
+    real(dp), intent(in)    :: Zab(nvirb,nocca,2,nvec)
+    real(dp), intent(out)   :: VHP(nocca,nvirb,2,nvec)
+
+    integer(is)              :: v, s, i, a, g, p, npart
+    integer(is), allocatable :: pv(:), pg(:)
+    real(dp)                 :: zmax(0:7,nvec)
+    real(dp), allocatable    :: Zp(:,:,:,:), Vp(:,:,:,:)
+
+    if (.not. sym_on) then
+       call zvec_pass(nvec, Zab, VHP)
+       return
+    endif
+    zmax = 0.0_dp
+    do v = 1, nvec
+       do s = 1, 2
+          do i = 1, nocca
+             do a = 1, nvirb
+                g = ieor(irrPg(a), irrHg(i))
+                zmax(g,v) = max(zmax(g,v), abs(Zab(a,i,s,v)))
+             enddo
+          enddo
+       enddo
+    enddo
+    call find_parts(nvec, zmax, npart, pv, pg)
+    VHP = 0.0_dp
+    if (npart == 0) return
+    allocate(Zp(nvirb,nocca,2,npart), Vp(nocca,nvirb,2,npart))
+    do p = 1, npart
+       do s = 1, 2
+          do i = 1, nocca
+             do a = 1, nvirb
+                Zp(a,i,s,p) = merge(Zab(a,i,s,pv(p)), 0.0_dp, ieor(irrPg(a), irrHg(i)) == pg(p))
+             enddo
+          enddo
+       enddo
+    enddo
+    call zvec_pass(npart, Zp, Vp)
+    do p = 1, npart
+       do s = 1, 2
+          do a = 1, nvirb
+             do i = 1, nocca
+                if (ieor(irrPg(a), irrHg(i)) == pg(p)) VHP(i,a,s,pv(p)) = Vp(i,a,s,p)
+             enddo
+          enddo
+       enddo
+    enddo
+    deallocate(Zp, Vp)
+
+  end subroutine xc_zvec
+
+!######################################################################
+! zvec_pass: xc_zvec for vectors that need no splitting
+!######################################################################
+  subroutine zvec_pass(nvec, Zab, VHP)
 
     integer(is), intent(in) :: nvec
     real(dp), intent(in)    :: Zab(nvirb,nocca,2,nvec)
@@ -468,7 +590,7 @@ contains
     nxc_calls = nxc_calls + 1
     nxc_vecs = nxc_vecs + nvec
 
-  end subroutine xc_zvec
+  end subroutine zvec_pass
 
 !######################################################################
 ! zvec_block_thread: one cached grid block of xc_zvec for all vectors,
@@ -1103,8 +1225,61 @@ contains
 ! of the stacked right operand Bst), aowC (second half of the stacked
 ! left operand Ast) and ONE projection dgemm with K = 2 nb:
 !   M(j,nu) += [psi_C^T | aowC] [aow ; phi].
+! On the symmetry-unique points the irrep parts of the vectors are the
+! vectors of the pass (cv_pass).
 !######################################################################
   subroutine xc_kernel_cv(nvec, X, Vcv)
+
+    integer(is), intent(in) :: nvec
+    real(dp), intent(in)    :: X(nvirb,ncol,nvec)
+    real(dp), intent(out)   :: Vcv(nC,nV,nvec)
+
+    integer(is)              :: v, j, b, g, p, npart
+    integer(is), allocatable :: pv(:), pg(:)
+    real(dp)                 :: zmax(0:7,nvec)
+    real(dp), allocatable    :: Xp(:,:,:), Vp(:,:,:)
+
+    if (.not. sym_on) then
+       call cv_pass(nvec, X, Vcv)
+       return
+    endif
+    zmax = 0.0_dp
+    do v = 1, nvec
+       do j = 1, nC
+          do b = 1, nV
+             g = ieor(irrPg(2+b), irrHg(j))
+             zmax(g,v) = max(zmax(g,v), abs(X(2+b,nocca+j,v)))
+          enddo
+       enddo
+    enddo
+    call find_parts(nvec, zmax, npart, pv, pg)
+    Vcv = 0.0_dp
+    if (npart == 0) return
+    allocate(Xp(nvirb,ncol,npart), Vp(nC,nV,npart))
+    Xp = 0.0_dp
+    do p = 1, npart
+       do j = 1, nC
+          do b = 1, nV
+             if (ieor(irrPg(2+b), irrHg(j)) == pg(p)) Xp(2+b,nocca+j,p) = X(2+b,nocca+j,pv(p))
+          enddo
+       enddo
+    enddo
+    call cv_pass(npart, Xp, Vp)
+    do p = 1, npart
+       do b = 1, nV
+          do j = 1, nC
+             if (ieor(irrPg(2+b), irrHg(j)) == pg(p)) Vcv(j,b,pv(p)) = Vp(j,b,p)
+          enddo
+       enddo
+    enddo
+    deallocate(Xp, Vp)
+
+  end subroutine xc_kernel_cv
+
+!######################################################################
+! cv_pass: xc_kernel_cv for vectors that need no splitting
+!######################################################################
+  subroutine cv_pass(nvec, X, Vcv)
 
     integer(is), intent(in) :: nvec
     real(dp), intent(in)    :: X(nvirb,ncol,nvec)
@@ -1189,7 +1364,7 @@ contains
     nxc_calls = nxc_calls + 1
     nxc_vecs = nxc_vecs + nvec
 
-  end subroutine xc_kernel_cv
+  end subroutine cv_pass
 
 !######################################################################
 ! cv_block: one grid block of the CV kernel for all vectors, run by one

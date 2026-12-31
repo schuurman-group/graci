@@ -104,11 +104,21 @@ class RoksHessian:
         if self.is_dft:
             Lf = mrsf_grad.zvec_factors(zF, self.nao, self.nocca)
             VHP, _ = self.xcgrid.kernel(Lf, Lf, np.ones((2, nvec), dtype=np.int32),
-                                        True, False)
+                                        True, False, passes=self.passes(zF))
         else:
             VHP = mrsf_grad.fzeros(self.nocca, self.nvirb, 2, nvec)
         self.nprod += nvec
         return mrsf_grad.zvec_hessian(self.x_ref, zF, VHP, self.is_dft, self.lz)
+
+    def passes(self, Z):
+        """per column of Z(lz, nvec) the passes of its trial densities on the
+        symmetry-unique grid points"""
+        sym = self.xcgrid.sym
+        if sym is None:
+            return None
+        g = sym.irr[self.Rp] ^ sym.irr[self.Rq]
+        zero = np.zeros(1, dtype=np.int64)
+        return [sym.passes([(z[:, None], g, zero)]) for z in Z.T]
 
     def diag(self):
         return self.hdiag

@@ -908,17 +908,17 @@ class EMRSFGradientDriver(GradientDriver):
             with self.tm('rhs: potential_g'):
                 Bexp_g, gterms = self.g_quadratic(sd)
                 want_t = self.probe_with_w
-                MM, MK, MT, MK2, VE, VH = self.xcgrid.potential_g_q2(Bexp_g, gterms['M'], gterms['S'],
-                                                                    gterms['T'], self.use_kernel, want_t)
-                sd['VM'] = MM @ self.C                                        # v[f rho(M)] (H, all)
+                VM, VK, VT, VK2, VY, VC = self.xcgrid.potentials_g_mo(
+                    Bexp_g, gterms['M'], gterms['S'], gterms['T'], self.use_kernel, want_t,
+                    irrY=self.irr_core(), passes=self.xcgrid.passes([sd['M']], [self.Y_irreps(sd['Y'])]))
+                sd['VM'] = VM                                                 # v[f rho(M)] (H, all)
                 if self.use_kernel:
-                    nC = self.nC
-                    sd['VY'] = self.C.T @ VE[:, :nC]                          # v[f rho(D_s)] C_V Y (MO)
-                    sd['VC'] = self.C.T @ VH[:, self.hC]                      # v[f rho(D_s)] C_C (MO)
-                    sd['K1'] = MK @ self.C                                    # v[k rho(D_s)^2] (H, all)
+                    sd['VY'] = VY                                             # v[f rho(D_s)] C_V Y (MO)
+                    sd['VC'] = VC[:, self.hC]                                 # v[f rho(D_s)] C_C (MO)
+                    sd['K1'] = VK                                             # v[k rho(D_s)^2] (H, all)
                 if want_t:
-                    sd['VT'] = MT @ self.C                                    # v[f rho(T)] (H, all)
-                    sd['Kmix'] = MK2 @ self.C                                 # v[k rho(T) rho(Dg)] (H, all)
+                    sd['VT'] = VT                                             # v[f rho(T)] (H, all)
+                    sd['Kmix'] = VK2                                          # v[k rho(T) rho(Dg)] (H, all)
         # parent-weight response (Pi) and the pair-block density
         zw = None
         if self.space == 'pi':
@@ -972,7 +972,7 @@ class EMRSFGradientDriver(GradientDriver):
             Lf[:, :nocca, 0, 0] = 0.5*(CH @ Ta_loc); Rf[:, :nocca, 0, 0] = CH
             Lf[:, :nocca, 1, 0] = 0.5*(CP @ Xt);     Rf[:, :nocca, 1, 0] = CP @ Xt
             Lf[:, nocca:, 1, 0] = 0.5*(C[:, Ol] @ sd['Tb_p']); Rf[:, nocca:, 1, 0] = C[:, Ol]
-            xcfac = (Lf, Rf, [[0], [0]])
+            xcfac = (Lf, Rf, [[0], [0]], self.xcgrid.passes([Ta, Tb]))
         with self.tm('rhs: G_full (gfock+kernel)'):
             Ga, Gb = self.G_full(Ta_loc, None, None, jq_add=st['jT'], KbHP=st['KbT_HP'], KbHH=st['KbT_HH'],
                                  xcfac=xcfac)
@@ -1148,6 +1148,22 @@ class EMRSFGradientDriver(GradientDriver):
             for b in (0, 1):
                 Sb[self.hO[a], self.hO[b]] += Tb[a, b]
         return Bexp, terms
+
+    def irr_core(self):
+        """irreps of the core MOs (zeros on the full grid)"""
+        sym = self.xcgrid.sym
+        return np.zeros(self.nC, dtype=int) if sym is None else sym.irr[self.Cl]
+
+    def Y_irreps(self, Y):
+        """CV amplitudes with the irreps of their rows and columns, the form
+        that XCGrid.passes takes"""
+        sym = self.xcgrid.sym
+        return Y if sym is None else (Y, sym.irr[self.Vl], sym.irr[self.Cl])
+
+    def density_passes(self, sd, Pa, Pb):
+        """with the densities M (as Pa, Pb) and D_s (up to a sign) of the
+        G-density terms"""
+        return self.xcgrid.passes([Pa, Pb, sd['M']], [self.Y_irreps(sd['Y'])])
 
     def probe_g_factors(self, sd):
         if not self.is_dft:

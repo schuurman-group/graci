@@ -113,6 +113,11 @@ contains
     call xc_init_grid(nao1, ngrid1, ncomp1, nv1, nblocks1, gbeg1, gend1, wgt1, CH1, CP1, logical(cache1))
   end subroutine mrsf_xc_init_grid_c
 
+  subroutine mrsf_xc_set_symmetry_c(irrH1, irrP1) bind(c, name='mrsf_xc_set_symmetry')
+    integer(is), intent(in) :: irrH1(nocca), irrP1(nvirb)
+    call xc_set_symmetry(irrH1, irrP1)
+  end subroutine mrsf_xc_set_symmetry_c
+
   subroutine mrsf_xc_set_ref_kernel_c(ngrid1, nv1, vxc1, fxc1) bind(c, name='mrsf_xc_set_ref_kernel')
     integer(is), intent(in) :: ngrid1, nv1
     real(dp), intent(in)    :: vxc1(ngrid1,nv1,2), fxc1(ngrid1,nv1,2,nv1,2)

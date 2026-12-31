@@ -117,25 +117,12 @@ class Petite:
       ao, aux    images and signs of the AOs and of the auxiliary functions
                  (Symmetry.basis_tables)
       chH, chP   characters of the hole and particle orbitals under sub
-      rot        mask over the orbital rotations (p, q): the product of the
-                 two orbitals is totally symmetric under sub, so that the
-                 right-hand sides and the solutions of the Z-vector equations
-                 can have an element there
-    irr: irreps of the MOs; H, P: hole and particle orbitals; Rp, Rq: the
-    orbitals of the rotations
+    irr: irreps of the MOs; H, P: hole and particle orbitals
     """
-    def __init__(self, sub, ao, aux, irr, H, P, Rp, Rq):
+    def __init__(self, sub, ao, aux, irr, H, P):
         self.sub, self.ao, self.aux = sub, ao, aux
         self.chH = sub.characters(irr[H])
         self.chP = sub.characters(irr[P])
-        self.rot = np.all(sub.characters(irr[Rp])*sub.characters(irr[Rq]) == 1, axis=1)
-
-    def rotation_deviation(self, R):
-        """largest element of the columns of R(rotations, nvec) outside the
-        mask rot, relative to the largest element of the column"""
-        big = np.abs(R).max(axis=0)
-        off = np.abs(R[~self.rot]).max(axis=0, initial=0.0)
-        return float((off[big > 0.0]/big[big > 0.0]).max(initial=0.0))
 
     def column_characters(self, X):
         """characters (nocca, nsym) of the columns of X(nvirb, nocca), found

@@ -703,6 +703,12 @@ def print_mrsftddft_gradient_results(ci, states, res):
             outfile.write('\n   of which XC grid kernel {:.2f} ({:d} calls), XC probe {:.2f}; AO values {:s}'.format(
                           t['xc_kernel'], int(t['xc_calls']), t['xc_probe'],
                           'cached' if t['xc_cached'] else 'streamed (raise mem_budget to cache)'))
+        xcp = res.get('xc_points', None)
+        if xcp is not None and xcp['group'] is not None:
+            outfile.write('\n   XC terms on {:d} symmetry-unique grid points of {:d} ({}), passes per vector: {}'.format(
+                          xcp['points'], xcp['all'], xcp['group'], ' '.join(str(n) for n in xcp['passes'])))
+        elif xcp is not None and xcp['note']:
+            outfile.write('\n   XC terms on the full grid: {}'.format(xcp['note']))
         if ci.verbose and 'detail' in t:
             det = t['detail']
             for grp in ('setup', 'rhs', 'zvec', 'fam', 'ao', '1e'):
