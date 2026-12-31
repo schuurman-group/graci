@@ -798,6 +798,12 @@ contains
 ! Total phase factor
 !----------------------------------------------------------------------
     docc_phase=alpha_phase*beta_phase
+
+    ! Sign relating the string ordering used above (all alpha, then all
+    ! beta creation operators) to the creation of the doubly-occupied
+    ! orbitals as pairs, which is the convention used in the
+    ! spin-coupling coefficients
+    if (mod(ndocc*(ndocc+1)/2,2) /= 0) docc_phase=-docc_phase
     
     return
     
