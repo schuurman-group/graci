@@ -12,6 +12,8 @@
 ! from which the gradient driver forms Gamma^P = L^-T Gamma~ and
 ! gamma = L^-T g L^-1 with g = <B^Q, Gamma~^Q'>.
 ! The gradient path requires double-precision integral storage.
+! With the integrals in symmetry blocks every routine hands over to its
+! counterpart in mrsf_sgrad; Bhp and BooQ are not allocated then.
 !**********************************************************************
 module mrsf_gradient
 
@@ -21,6 +23,10 @@ module mrsf_gradient
   use mrsf_space
   use mrsf_sigma_mod, only: ensure_work, plane_apply
   use mrsf_etensor, only: etensor_kx, etensor_ready, etensor_nfc
+  use mrsf_sblocks, only: sb_ready
+  use mrsf_sexch, only: sx_add_kx
+  use mrsf_sgrad, only: sg_kg, sg_bso, sg_booq, sg_jq, sg_jblocks, sg_gfock, sg_state, sg_finish, sg_reffam, &
+       sg_bvec, sg_bdot
 
   implicit none
 
@@ -62,6 +68,11 @@ contains
     endif
 
     call grad_free()
+    if (sb_ready) then
+       grad_ready = .true.
+       grad_nload = nload
+       return
+    endif
     allocate(Bhp(nocca,nvirb,naux), source=0.0_dp)
     allocate(BooQ(nocca,nocca,naux), source=0.0_dp)
 
@@ -177,6 +188,10 @@ contains
 
     if (.not. grad_ready) call mrsf_error('grad_kg: gradient blocks not loaded')
     if (nG < 1 .or. nG > nocca) call mrsf_error('grad_kg: bad number of occupied MOs')
+    if (sb_ready) then
+       call sg_kg(nG, K)
+       return
+    endif
     allocate(W(nmo, naux*nG))
     !$omp parallel do private(i, h, a, m)
     do Q = 1, naux
@@ -204,6 +219,10 @@ contains
     real(dp), intent(out) :: Bso(naux,nmo,2)
     integer(is) :: x, p, hO
 
+    if (sb_ready) then
+       call sg_bso(Bso)
+       return
+    endif
     do x = 1, 2
        hO = nC + x
        do p = 1, nmo
@@ -231,6 +250,10 @@ contains
     integer(is)           :: blk, Q0, Ql, Q, kk, k, v, ldT, c0, j0, w0
     real(dp), allocatable :: dd(:)
 
+    if (sb_ready) then
+       call sx_add_kx(nvec, scale, Z, S)
+       return
+    endif
     if (use_etensor .and. etensor_ready .and. etensor_nfc == 0) then
        call etensor_kx(nvec, scale, Z, S)
        return
@@ -298,6 +321,10 @@ contains
     real(dp), allocatable :: KaHP(:,:,:), KbHP(:,:,:), KaHH(:,:,:), KbHH(:,:,:)
     real(dp), allocatable :: W1(:,:), W2(:,:), Sz(:,:,:)
 
+    if (sb_ready) then
+       call sg_gfock(nvec, cx, flags, Ahh, Za, Zb, jq_add, Ghpa, Ghpb, Ghha, Ghhb)
+       return
+    endif
     hasA   = iand(flags, 1_is) /= 0
     hasZa  = iand(flags, 2_is) /= 0
     hasZb  = iand(flags, 4_is) /= 0
@@ -429,6 +456,10 @@ contains
                                JPP(nvirb,nvirb,nvec)
     integer(is) :: v, k, a, b, Q
 
+    if (sb_ready) then
+       call sg_jblocks(nvec, jq, JHH, JHP, JPP)
+       return
+    endif
     call dgemm('N','N', nocca*nocca, nvec, naux, 1.0_dp, BooQ, nocca*nocca, &
          jq, naux, 0.0_dp, JHH, nocca*nocca)
     call dgemm('N','N', nocca*nvirb, nvec, naux, 1.0_dp, Bhp, nocca*nvirb, &
@@ -511,6 +542,10 @@ contains
           dq(Q) = dq(Q) + Dall(Q,p)*occ(p)
        enddo
     enddo
+    if (sb_ready) then
+       call sg_state(cx, dqf, Xt, LaH, LaP, LbH, LbP, Ghh, Fhp, Yf, Sq, gpp, KbT_HP, KbT_HH, jT)
+       return
+    endif
 
     call ensure_work(1_is)
     ldT = nvirb*nQ
@@ -612,6 +647,10 @@ contains
     real(dp), allocatable :: ZT(:,:), ZaT(:,:), ZbT(:,:), W(:,:), Wb(:,:), WF(:,:)
     real(dp), external    :: ddot
 
+    if (sb_ready) then
+       call sg_finish(cx, dq, jT, Ta, Xt, Za, Zb, Sq, occH, Ghh, Fhp, gpp, g, pq)
+       return
+    endif
     allocate(ZT(nocca,nvirb), ZaT(nocca,nvirb), ZbT(nocca,nvirb))
     allocate(W(nocca,nocca), Wb(nocca,nocca), WF(nocca,nvirb))
     ZaT = transpose(Za); ZbT = transpose(Zb); ZT = ZaT + ZbT
@@ -676,6 +715,10 @@ contains
     real(dp), intent(out) :: Ghh(nocca,nocca,naux), g(naux,naux)
     integer(is) :: Q, i, j
 
+    if (sb_ready) then
+       call sg_reffam(cx, dq, occH, Ghh, g)
+       return
+    endif
     do Q = 1, naux
        Ghh(:,:,Q) = -0.5_dp*cx*BooQ(:,:,Q)
        do j = 1, nC
@@ -712,7 +755,11 @@ contains
     real(dp), intent(out) :: B(nocca,nocca,naux)
 
     if (.not. grad_ready) call mrsf_error('grad_booq: gradient blocks not initialised')
-    B = BooQ
+    if (sb_ready) then
+       call sg_booq(B)
+    else
+       B = BooQ
+    endif
 
   end subroutine grad_booq
 
@@ -732,6 +779,10 @@ contains
     integer(is)             :: v
 
     if (.not. grad_ready) call mrsf_error('grad_jq: gradient blocks not initialised')
+    if (sb_ready) then
+       call sg_jq(nvec, Ahh, Ahp, jq)
+       return
+    endif
     allocate(AhpT(nocca,nvirb,nvec))
     do v = 1, nvec
        AhpT(:,:,v) = transpose(Ahp(:,:,v))
@@ -762,6 +813,11 @@ contains
 
     if (.not. grad_ready) call mrsf_error('grad_bvec: gradient blocks not initialised')
     out = 0.0_dp
+    if (sb_ready .and. (cls == 1 .or. cls == 2)) then
+       ncl = merge(nC, nV, cls == 1)
+       if (ncl > 0) call sg_bvec(nvu, cls, ncl, U, out)
+       return
+    endif
     if (cls == 1) then
        ncl = nC
        if (ncl == 0) return
@@ -851,6 +907,10 @@ contains
     ncl = merge(nC, nV, cls == 1)
     if (cls /= 1 .and. cls /= 2) call mrsf_error('grad_bdot: cls must be 1 (core) or 2 (virtual)')
     if (ncl == 0) return
+    if (sb_ready) then
+       call sg_bdot(nw, cls, ncl, W, out)
+       return
+    endif
     allocate(OH(nocca,nw), OP(nvirb,nw), source=0.0_dp)
     if (cls == 1) then
        allocate(Wq(ncl,nw))

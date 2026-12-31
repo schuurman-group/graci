@@ -10,6 +10,7 @@ module mrsf_grad_interface
   use mrsf_global
   use mrsf_io
   use mrsf_gradient
+  use mrsf_sgrad, only: sg_rotate
 
   implicit none
 
@@ -118,6 +119,14 @@ contains
     real(dp), intent(out)   :: K1(nmo,nmo)
     call grad_kg(nG1, K1)
   end subroutine mrsf_grad_kg_c
+
+  ! families in the symmetry-adapted auxiliary basis -> B = A L^-1 (sg_rotate)
+  subroutine mrsf_metric_rotate_c(n, nq, nso, LG, idx, cf, A, B) bind(c, name='mrsf_metric_rotate')
+    integer(is), intent(in) :: n, nq, nso(8), idx(nq,8)
+    real(dp), intent(in)    :: LG(*), cf(nq,8), A(n,nq)
+    real(dp), intent(out)   :: B(n,nq)
+    call sg_rotate(n, nq, nso, LG, idx, cf, A, B)
+  end subroutine mrsf_metric_rotate_c
 
   subroutine mrsf_grad_fam_outer_c(nt1, n11, n21, nq1, i01, i11, j01, j11, Mats1, vecs1, F1) &
        bind(c, name='mrsf_grad_fam_outer')

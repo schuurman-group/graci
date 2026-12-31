@@ -45,6 +45,7 @@ module mrsf_extended
   use mrsf_io
   use mrsf_space
   use mrsf_xcgrid, only: xc_ready, ao_cached, ref_ready, cs_ready, xc_closed_shell_init, xc_kernel_cv
+  use mrsf_sblocks, only: sb_ready, phset_t, ph_pack, ph_add, sb_jq_ph, sb_j_ph, sb_j_pp, sb_j_hh, sb_hh, sb_ph
 
   implicit none
 
@@ -93,13 +94,13 @@ contains
     logical, intent(in)     :: use_kernel1
     integer(is), intent(in) :: mode1, fprime1
 
-    real(dp), allocatable :: corr(:), dO1(:), dO2(:), Dpart(:,:), dQ(:), Jvv(:,:), Jcc(:,:), Bq(:,:)
+    real(dp), allocatable :: corr(:), dO1(:), dO2(:), Dpart(:,:), dQ(:), Jvv(:,:), Jcc(:,:), Bq(:,:), Bai(:)
     integer(is)           :: p, a, j, b, blk, Ql, Q, x, y, z, xy, iOx(2)
     real(dp)              :: o2o2o1o1
 
     if (.not. extended) call mrsf_error('ext_initialise: extended flag not set')
     if (.not. ints_loaded) call mrsf_error('ext_initialise: integrals not loaded')
-    if (.not. allocated(Bcv)) call mrsf_error('ext_initialise: particle-core block missing')
+    if (.not. allocated(Bcv) .and. .not. sb_ready) call mrsf_error('ext_initialise: particle-core block missing')
     if (mode1 /= 1 .and. mode1 /= 2) call mrsf_error('ext_initialise: mode must be 1 or 2')
     call ext_free()
 
@@ -182,11 +183,15 @@ contains
 
     ! B^Q_{O1O2} and the SOMO-pair integral vectors (O_x O_y|O_z b), (O_x O_y|O_z j)
     allocate(Bo12(naux), Bq(naux,3))
-    do Q = 1, naux
-       blk = (Q-1)/nQ + 1
-       Ql  = Q - (blk-1)*nQ
-       Bo12(Q) = Boo(Ql,nC+1,nC+2,blk)
-    enddo
+    if (sb_ready) then
+       call sb_hh(nC+1, nC+2, Bo12)
+    else
+       do Q = 1, naux
+          blk = (Q-1)/nQ + 1
+          Ql  = Q - (blk-1)*nQ
+          Bo12(Q) = Boo(Ql,nC+1,nC+2,blk)
+       enddo
+    endif
     Bq(:,1) = dO1
     Bq(:,2) = dO2
     Bq(:,3) = Bo12
@@ -225,12 +230,21 @@ contains
     do a = 1, nvirb
        Dpart(:,a) = Dall(:,Pmap(a))
     enddo
+    !$omp parallel do private(j, a, Bai) schedule(static)
     do j = 1, nC
+       allocate(Bai(naux))
        do a = 3, nvirb
           diag_cv(a,j) = Fp_emb(a,a) - Fp_cc(j,j) - chf * dot_product(Dpart(:,a), Dall(:,Hmap(j)))
-          jbjb(a,j) = sum(Bcv(a,j,:)**2)
+          if (sb_ready) then
+             call sb_ph(a, j, Bai)
+          else
+             Bai = Bcv(a,j,:)
+          endif
+          jbjb(a,j) = sum(Bai**2)
        enddo
+       deallocate(Bai)
     enddo
+    !$omp end parallel do
     deallocate(corr, dO1, dO2, Dpart, Bq)
 
     allocate(fco(max(nV,1_is),2), fov(max(nC,1_is),2), Mcomb(max(nV,1_is),max(nV,1_is)), &
@@ -266,6 +280,14 @@ contains
     real(dp), allocatable :: Jlow(:,:), Jup(:,:)
     integer(is)           :: k, Q, a, b, blk, Ql, p, j
 
+    if (sb_ready) then
+       allocate(Jlow(nocca,nocca))
+       call sb_j_pp(1_is, jq, Jvv)
+       call sb_j_hh(1_is, jq, Jlow)
+       Jcc = 0.0_dp
+       Jcc(1:nC,1:nC) = Jlow(1:nC,1:nC)
+       return
+    endif
     Jvv = 0.0_dp
     if (vv_full) then
        do Q = 1, naux
@@ -523,6 +545,7 @@ contains
     integer(is)           :: srow(3), scol(3), krow(4), kcol(4)
     real(dp)              :: t0, fac, sgl
     real(dp), external    :: ddot
+    type(phset_t)         :: zy
 
     if (.not. ext_ready) call mrsf_error('ext_terms: ext_initialise not called')
     t0 = wall_time()
@@ -577,16 +600,26 @@ contains
           call daxpy(naux, cJoo(slot)*X(srow(slot),scol(slot),v), Bo12, 1, jx(1,v), 1)
        enddo
     enddo
-    nQc = max(1_is, min(naux, int(4.0e6_dp / (8.0_dp*real(nvirb,dp)*real(nC,dp)), is)))
     Yout = 0.0_dp
-    do Q0 = 0, naux-1, nQc
-       nQl = min(nQc, naux - Q0)
-       call dgemm('T','N', nQl, nvec, nvirb*nC, 1.0_dp, Bcv(1,1,Q0+1), nvirb*nC, Ypk, nvirb*nC, &
-            0.0_dp, jY(Q0+1,1), naux)
-       jtot(Q0+1:Q0+nQl,:) = 2.0_dp*sgl*coul_scale*jY(Q0+1:Q0+nQl,:) + ccp*jx(Q0+1:Q0+nQl,:)
-       call dgemm('N','N', nvirb*nC, nvec, nQl, 1.0_dp, Bcv(1,1,Q0+1), nvirb*nC, jtot(Q0+1,1), naux, &
-            1.0_dp, Yout, nvirb*nC)
-    enddo
+    if (sb_ready) then
+       ! the same with the integrals in symmetry blocks
+       jY = 0.0_dp
+       call ph_pack(nvec, nC, nC, Ypk, zy)
+       call sb_jq_ph(zy, 1.0_dp, jY)
+       jtot = 2.0_dp*sgl*coul_scale*jY + ccp*jx
+       call sb_j_ph(nvec, jtot, zy)
+       call ph_add(zy, 1.0_dp, nC, nC, Yout)
+    else
+       nQc = max(1_is, min(naux, int(4.0e6_dp / (8.0_dp*real(nvirb,dp)*real(nC,dp)), is)))
+       do Q0 = 0, naux-1, nQc
+          nQl = min(nQc, naux - Q0)
+          call dgemm('T','N', nQl, nvec, nvirb*nC, 1.0_dp, Bcv(1,1,Q0+1), nvirb*nC, Ypk, nvirb*nC, &
+               0.0_dp, jY(Q0+1,1), naux)
+          jtot(Q0+1:Q0+nQl,:) = 2.0_dp*sgl*coul_scale*jY(Q0+1:Q0+nQl,:) + ccp*jx(Q0+1:Q0+nQl,:)
+          call dgemm('N','N', nvirb*nC, nvec, nQl, 1.0_dp, Bcv(1,1,Q0+1), nvirb*nC, jtot(Q0+1,1), naux, &
+               1.0_dp, Yout, nvirb*nC)
+       enddo
+    endif
     do v = 1, nvec
        call daxpy(nvirb*nC, 1.0_dp, Yout(1,v), 1, S(1,cv0,v), 1)
     enddo

@@ -10,6 +10,10 @@
 !   Bco(naux,nC,2), Bvo(naux,nV,2): SOMO slices
 !   Bcv(nvirb,nC,naux): particle-core block (extended method only)
 ! plus the pairing-strength blocks G, M, N and the diagonal.
+!
+! With a point group and the native SCF the integrals come in symmetry
+! blocks from memory (load_blocks); they are kept in the store of
+! mrsf_sblocks and the large arrays above are not allocated.
 !**********************************************************************
 module mrsf_integrals
 
@@ -18,6 +22,8 @@ module mrsf_integrals
   use mrsf_etensor
   use mrsf_io
   use mrsf_space
+  use mrsf_sblocks
+  use mrsf_sexch
 
   implicit none
 
@@ -179,6 +185,85 @@ contains
     endif
 
   end function load_df_reuse
+
+!######################################################################
+! load_blocks: integrals in symmetry blocks (arguments: see sb_load),
+! always in double precision. blocks_reuse: .true. if the loaded blocks
+! belong to the same file name, stamp and orbital classes; only the
+! diagonal and the choice of the exchange term are renewed
+!######################################################################
+  subroutine load_blocks(fname, stamp, budget_bytes, nir1, irr, nm, np, nq1, off, M)
+
+    character(len=*), intent(in) :: fname, stamp
+    real(dp), intent(in)         :: budget_bytes
+    integer(is), intent(in)      :: nir1, irr(nmo), nm(8), np(8), nq1(8), off(8,8,8)
+    real(dp), intent(in)         :: M(*)
+    real(dp)                     :: t0
+
+    if (.not. init_done) call mrsf_error('mrsf_initialise must be called first')
+    t0 = wall_time()
+    call free_ints()
+    call sb_load(nir1, irr, nm, np, nq1, off, M)
+
+    ! variables of the dense layouts
+    store_sp = .false.
+    vv_full  = .false.
+    nplane = (naux + 1)/2
+    nQ     = naux + mod(naux, 2_is)
+    npblk  = nQ/2
+    nblk   = 1
+
+    call build_pairing_blocks()
+    call build_diag0()
+    ints_loaded = .true.
+    nload = nload + 1
+    loaded_file  = trim(fname)
+    loaded_prec  = 'blocks'
+    loaded_vv    = 'blocks'
+    loaded_stamp = trim(stamp)
+    loaded_nmo   = nmo
+    allocate(loaded_occ, source=occ)
+    if (verbose) then
+       write(6,'(/,2x,a)') 'MRSF integrals in symmetry blocks'
+       write(6,'(2x,a,i0,a,i0,a,f8.3,a)') 'naux = ', naux, ', irreps = ', nir, ', memory: ', sb_gb(), ' GB'
+    endif
+    call choose_block_exchange(budget_bytes)
+    time_load = wall_time() - t0
+    if (verbose) write(6,'(2x,a,f10.2,a)') 'integral ingestion time: ', time_load, ' s'
+
+  end subroutine load_blocks
+
+  function blocks_reuse(fname, stamp, budget_bytes) result(reused)
+
+    character(len=*), intent(in) :: fname, stamp
+    real(dp), intent(in)         :: budget_bytes
+    logical                      :: reused
+
+    if (.not. init_done) call mrsf_error('mrsf_initialise must be called first')
+    reused = .false.
+    if (.not. sb_ready) return
+    if (.not. ints_match(fname, 'blocks', 'blocks', stamp)) return
+    if (verbose) write(6,'(/,2x,a)') 'MRSF integrals already loaded: reusing them'
+    call build_diag0()
+    call choose_block_exchange(budget_bytes)
+    reused = .true.
+
+  end function blocks_reuse
+
+  subroutine choose_block_exchange(budget_bytes)
+
+    real(dp), intent(in) :: budget_bytes
+
+    use_etensor = (exchange_mode == 1 .or. (exchange_mode /= 2 .and. sx_bytes() <= budget_bytes))
+    if (use_etensor) then
+       if (verbose) write(6,'(2x,a,f8.3,a)') 'exchange term: explicit (ij|ab) tensor (', sx_bytes()/1.0e9_dp, ' GB)'
+       if (.not. sx_tensor) call sx_build()
+    else
+       if (verbose) write(6,'(2x,a)') 'exchange term: DF block sweep'
+       call sx_free()
+    endif
+
+  end subroutine choose_block_exchange
 
 !######################################################################
 ! load_df_setup: storage flags, dimensions, block structure, pair
@@ -504,6 +589,7 @@ contains
   subroutine build_pairing_blocks()
 
     integer(is) :: x, y, blk, nQl
+    real(dp), allocatable :: B12(:)
 
     if (allocated(Gp)) deallocate(Gp, Mp, Np, Hp)
     allocate(Gp(max(nC,1_is),max(nC,1_is),2,2), source=0.0_dp)
@@ -525,6 +611,12 @@ contains
 
     ! K12 = (O1 O2|O1 O2) from the hole-hole block
     K12 = 0.0_dp
+    if (.not. allocated(Boo) .and. .not. allocated(Boo_sp)) then
+       allocate(B12(naux))
+       call sb_hh(nC+1, nC+2, B12)
+       K12 = sum(B12**2)
+       return
+    endif
     do blk = 1, nblk
        nQl = min(nQ, naux - (blk-1)*nQ)
        if (store_sp) then
@@ -586,6 +678,8 @@ contains
     if (allocated(Boo_scr)) deallocate(Boo_scr)
     if (allocated(loaded_occ)) deallocate(loaded_occ)
     call etensor_free()
+    call sx_free()
+    call sb_free()
     loaded_file = ''
     loaded_stamp = ''
     nvmax = 0

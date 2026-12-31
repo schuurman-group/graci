@@ -17,6 +17,8 @@ module mrsf_sigma_mod
   use mrsf_space
   use mrsf_extended
   use mrsf_etensor
+  use mrsf_sblocks, only: sb_ready
+  use mrsf_sexch, only: sx_sigma
 
   implicit none
 
@@ -108,8 +110,15 @@ contains
     endif
 
     ! exchange term: S -= c (ij|ab) X~ (and the CV sweep output Scv),
-    ! from the explicit tensor or the DF plane sweep
-    if (use_etensor .and. etensor_ready) then
+    ! from the explicit tensor or the DF plane sweep; one routine for the
+    ! integrals in symmetry blocks
+    if (sb_ready) then
+       if (extended) then
+          call sx_sigma(nvec, Xt, S, ccp*cKov, ccp*cKco, X, Scv)
+       else
+          call sx_sigma(nvec, Xt, S)
+       endif
+    else if (use_etensor .and. etensor_ready) then
        if (extended) then
           call etensor_contract(nvec, Xt, S, ccp*cKov, ccp*cKco, X, Scv)
        else

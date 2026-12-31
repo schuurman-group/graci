@@ -29,6 +29,8 @@ module mrsf_zvec
   use mrsf_io
   use mrsf_gradient, only: gfock, kx_pp_hh, Bhp
   use mrsf_xcgrid, only: CPg, xc_ready, xc_zvec
+  use mrsf_sblocks, only: sb_ready
+  use mrsf_sexch, only: sx_twoe
 
   implicit none
 
@@ -36,6 +38,7 @@ module mrsf_zvec
   integer(is), allocatable :: Rp(:), Rq(:), Rploc(:), Rqloc(:)
   logical, allocatable     :: RqisC(:)
   real(dp), allocatable    :: wa(:), wb(:), fa_full(:,:), fb_full(:,:)
+  logical, allocatable     :: zmask(:)            ! rotations allowed by symmetry (not allocated: all)
   real(dp), allocatable    :: hdg(:)              ! the Fock diagonal of the operator (preconditioner)
   real(dp)                 :: time_zvec = 0.0_dp
   integer(is)              :: nzvec_calls = 0
@@ -124,8 +127,38 @@ contains
 
   end subroutine fock_blocks_setup
 
+!######################################################################
+! zvec_set_mask: rotations k with mask(k) = 0 vanish by symmetry; the
+! products of the operator are set to zero there (n = 0: no mask)
+!######################################################################
+  subroutine zvec_set_mask(n, mask)
+
+    integer(is), intent(in) :: n, mask(*)
+
+    if (allocated(zmask)) deallocate(zmask)
+    if (n == 0) return
+    if (n /= lz) call mrsf_error('zvec_set_mask: rotation-space dimension mismatch')
+    allocate(zmask(lz))
+    zmask = (mask(1:lz) /= 0)
+
+  end subroutine zvec_set_mask
+
+  subroutine apply_zmask(nvec, Hz)
+
+    integer(is), intent(in) :: nvec
+    real(dp), intent(inout) :: Hz(lz,nvec)
+    integer(is)             :: v
+
+    if (.not. allocated(zmask)) return
+    do v = 1, nvec
+       where (.not. zmask) Hz(:,v) = 0.0_dp
+    enddo
+
+  end subroutine apply_zmask
+
   subroutine zvec_free()
 
+    if (allocated(zmask)) deallocate(zmask)
     if (allocated(Rp)) deallocate(Rp, Rq, Rploc, Rqloc, RqisC, wa, wb, hdg)
     if (allocated(fa_full)) deallocate(fa_full, fb_full)
     if (allocated(fbOO)) deallocate(fbOO, fbOV, fbCC, fbVC, fsVO, fsVV, fsCC, fsOC, faVC, faVV, faCO, faOO)
@@ -230,6 +263,7 @@ contains
           Hz(k,v) = 2.0_dp*(wa(k)*da + wb(k)*db)
        enddo
     enddo
+    call apply_zmask(nvec, Hz)
     deallocate(Za, Zb, Ahh, jq, Ghpa, Ghpb, Ghha, Ghhb, Kmat, dfa, dfb)
     time_zvec = time_zvec + wall_time() - t0
     nzvec_calls = nzvec_calls + 1
@@ -282,6 +316,10 @@ contains
     real(dp)    :: t0
     real(dp), allocatable :: ZT(:,:,:), jq(:,:), JHP(:,:,:), Bp(:,:), W(:,:), Wt(:,:), Sz(:,:,:,:)
 
+    if (sb_ready) then
+       call sx_twoe(nvec, cx, Zab, Ghp, tap(2), tap(3), tap(4))
+       return
+    endif
     ns = 2*nvec
     ! Coulomb
     t0 = wall_time()
@@ -419,6 +457,7 @@ contains
           enddo
        enddo
     enddo
+    call apply_zmask(nvec, Hz)
     deallocate(Zab, Ghp, bOC, bVC, bVO)
     tap(6) = tap(6) + wall_time() - t0
     time_zvec = time_zvec + wall_time() - t1
@@ -449,6 +488,11 @@ contains
     real(dp), intent(out)   :: hdiag(lz1)
     call zvec_setup(nao1, lz1, fa, fb, hdiag)
   end subroutine mrsf_zvec_setup_c
+
+  subroutine mrsf_zvec_set_mask_c(n, mask) bind(c, name='mrsf_zvec_set_mask')
+    integer(is), intent(in) :: n, mask(*)
+    call zvec_set_mask(n, mask)
+  end subroutine mrsf_zvec_set_mask_c
 
   subroutine mrsf_zvec_free_c() bind(c, name='mrsf_zvec_free')
     call zvec_free()

@@ -24,7 +24,6 @@ import sys
 import time
 import contextlib
 import numpy as np
-import scipy.linalg
 from pyscf import df
 from pyscf.grad import rhf as rhf_grad
 from pyscf.grad import tduks as tduks_grad
@@ -269,8 +268,6 @@ class GradientDriver:
                      'the Cholesky decomposition of the DF metric must not fall back '
                      'to an eigen-decomposition' % (self.naux, ci.naux))
         self.dims = (self.nocca, self.nvirb, self.naux)
-        with self.tm('setup: DF metric'):
-            self.Lchol = scipy.linalg.cholesky(self.auxmol.intor('int2c2e', hermi=1), lower=True)
         # library: make sure the integrals of this CI object are loaded
         fock_mo = [self.fa, self.fb]
         # the gradient session of the library is a standard (non-extended)
@@ -282,6 +279,9 @@ class GradientDriver:
             mrsf_init.init(ci, fock_mo)
             mrsf_init.set_exchange(getattr(ci, 'exchange', 'auto'))
             mrsf_init.init_ints(ci, ci.eri_file())
+        # the metric that defines the auxiliary basis of these integrals
+        with self.tm('setup: DF metric'):
+            self.metric = mrsf_init.metric(self.auxmol)
         # Z-vector operator = orbital Hessian of the reference (hole-particle
         # DF block, Fock couplings and diagonal in the library; the XC
         # kernel on the grid, where the library grid module caches the AO
@@ -549,19 +549,26 @@ class GradientDriver:
         """rank-1 family pieces of the pairing terms: for each term and each of
         its two specs (w on the core or the virtuals against a SOMO index o),
         Ghh/Fhp[.., .., Q] += 1/2 t w (x) cQ (the Coulomb vector of the partner)"""
-        Hloc, Ploc, Cset = self.Hloc, self.Ploc, set(self.Cidx)
+        nC, Cset, upd = self.nC, set(self.Cidx), {}
         for t, specA, specB, aQ, bQ in terms:
             for spec, cQ in ((specA, bQ), (specB, aQ)):
                 w, idx, o, orient = spec
-                upd = 0.5*t*np.outer(w, cQ)                                   # (len(idx), naux)
-                if idx[0] in Cset:
-                    hidx = [Hloc[m] for m in idx]
-                    if orient == 'col':
-                        Ghh[hidx, Hloc[o], :] += upd
-                    else:
-                        Ghh[Hloc[o], hidx, :] += upd
+                if len(idx) == 0:
+                    continue
+                # rows and columns of the block: core and SOMO holes, or a
+                # SOMO hole and the virtuals (the last particles)
+                ho = self.Hloc[o]
+                if idx[0] not in Cset:
+                    key = (1, ho, ho + 1, 2, self.nvirb)
+                elif orient == 'col':
+                    key = (0, 0, nC, ho, ho + 1)
                 else:
-                    Fhp[Hloc[o], [Ploc[m] for m in idx], :] += upd
+                    key = (0, ho, ho + 1, 0, nC)
+                mats, vecs = upd.setdefault(key, ([], []))
+                mats.append(0.5*t*np.reshape(w, (key[2] - key[1], key[4] - key[3])))
+                vecs.append(cQ)
+        for (f, i0, i1, j0, j1), (mats, vecs) in upd.items():
+            mrsf_grad.fam_outer(Fhp if f else Ghh, i0, i1, j0, j1, mats, vecs)
 
     def fam_bytes_state(self):
         """memory of the per-state families kept between the two passes"""
@@ -969,8 +976,18 @@ class GradientDriver:
             if dev > mrsf_dfgrad.SYM_TOL:
                 petite = self.petite_refused(dev)
         times['rhs'] = time.time() - t0
-        # Z-vectors for all states at once
+        # Z-vectors for all states at once. Elements that vanish by symmetry
+        # are kept at zero in the right-hand sides and in every product of
+        # the operator; otherwise the iterations fill them up to the size of
+        # the residual or above it (indefinite orbital Hessian), and the
+        # integrals in symmetry blocks would have to treat them
         t0 = time.time()
+        if petite is not None:
+            Rmat[~petite.rot] = 0.0
+            if zguess is not None:
+                zguess = np.array(zguess)
+                zguess[~petite.rot] = 0.0
+            mrsf_grad.zvec_set_mask(petite.rot)
         solver = str(self.opt.zvec_solver).lower()
         self.zvec_stats = {'solver': solver}
         if solver == 'dense':
@@ -983,10 +1000,8 @@ class GradientDriver:
                                      'using the Python conjugate-gradient solver')
             self.zvec_stats = {'solver': 'pcg'}
             Z, info = self.solve_pcg(Rmat, self.opt.zvec_tol, self.opt.zvec_iter, x0=zguess)
-        # elements that vanish by symmetry: the iterations leave them at the
-        # size of the residual or above it (indefinite orbital Hessian); the
-        # projection of the final vectors would remove their contribution
         if petite is not None:
+            mrsf_grad.zvec_set_mask(None)
             Z = np.array(Z)
             Z[~petite.rot] = 0.0
         times['zvec'] = time.time() - t0
@@ -1041,13 +1056,13 @@ class GradientDriver:
             with self.tm('ao: symmetry test'):
                 dens_s, dev1 = petite.densities(dens)
                 Wmats_s, dev2 = petite.densities(Wmats)
-                dev = max(dev, dev1, dev2, petite.deviation(self.Lchol, fam_states, vec_of, nst + 1))
+                dev = max(dev, dev1, dev2, petite.deviation(self.metric, fam_states, vec_of, nst + 1))
             if dev <= mrsf_dfgrad.SYM_TOL:
                 dens, Wmats = dens_s, Wmats_s
             else:
                 petite = self.petite_refused(dev)
         kst = {}
-        de2_all = mrsf_dfgrad.df_grad_factorised(mol, self.auxmol, self.Lchol, C[:, self.H], C[:, self.P],
+        de2_all = mrsf_dfgrad.df_grad_factorised(mol, self.auxmol, self.metric, C[:, self.H], C[:, self.P],
                                                  fam_states, vec_of=vec_of, nvec=nst + 1, stats=kst,
                                                  petite=petite)
         self.petite_info = {'operations': 1 if petite is None else petite.sub.nsym, 'deviation': float(dev),

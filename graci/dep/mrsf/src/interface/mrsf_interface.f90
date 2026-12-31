@@ -17,6 +17,8 @@ module mrsf_interface
   use mrsf_density_mod
   use mrsf_gradient, only: grad_free
   use mrsf_overlap, only: time_ovl, novl_calls
+  use mrsf_sblocks, only: sb_ready
+  use mrsf_sexch, only: sx_tensor
 
   implicit none
 
@@ -180,6 +182,58 @@ contains
   end subroutine mrsf_int_load_mem
 
 !######################################################################
+! mrsf_int_load_blocks: integrals in symmetry blocks from memory (the MO
+! tensor of scf_df_mo in libscf; see sb_load), always double precision.
+!   nir1 irreps, irr1(nmo) their numbers 0, 1, ... for the orbitals;
+!   per irrep nm1 orbitals, np1 stored pairs, nq1 auxiliary functions;
+!   off1(g,h,G): start of the block (g,h) in a column of the array of G
+! mrsf_int_reuse_blocks: iok = 1 if the loaded blocks belong to this file
+! name, stamp and orbital classes (nothing has to be loaded)
+! mrsf_int_blocked: iok = 1 if the loaded integrals are in this form
+!######################################################################
+  subroutine mrsf_int_load_blocks(erifile1, membudget1, stamp1, nmo1, nir1, irr1, nm1, np1, nq1, off1, M1) &
+       bind(c, name='mrsf_int_load_blocks')
+
+    character(kind=c_char), intent(in) :: erifile1(*), stamp1(*)
+    real(dp), intent(in)               :: membudget1
+    integer(is), intent(in)            :: nmo1, nir1, irr1(nmo1), nm1(8), np1(8), nq1(8), off1(8,8,8)
+    real(dp), intent(in)               :: M1(*)
+    character(len=255)                 :: erifile, stamp
+
+    if (nmo1 /= nmo) call mrsf_error('mrsf_int_load_blocks: inconsistent nmo')
+    if (nir1 < 1 .or. nir1 > 8 .or. minval(irr1) < 0 .or. maxval(irr1) >= nir1) &
+         call mrsf_error('mrsf_int_load_blocks: bad irreps')
+    call c2fstr(erifile1, erifile)
+    call c2fstr(stamp1, stamp)
+    mem_budget = membudget1 * 1.0e9_dp
+    call grad_free()
+    call load_blocks(erifile, stamp, mem_budget, nir1, irr1+1, nm1, np1, nq1, off1, M1)
+
+  end subroutine mrsf_int_load_blocks
+
+  subroutine mrsf_int_reuse_blocks(erifile1, membudget1, stamp1, iok) bind(c, name='mrsf_int_reuse_blocks')
+
+    character(kind=c_char), intent(in) :: erifile1(*), stamp1(*)
+    real(dp), intent(in)               :: membudget1
+    integer(is), intent(out)           :: iok
+    character(len=255)                 :: erifile, stamp
+
+    call c2fstr(erifile1, erifile)
+    call c2fstr(stamp1, stamp)
+    mem_budget = membudget1 * 1.0e9_dp
+    iok = merge(1_is, 0_is, blocks_reuse(erifile, stamp, mem_budget))
+
+  end subroutine mrsf_int_reuse_blocks
+
+  subroutine mrsf_int_blocked(iok) bind(c, name='mrsf_int_blocked')
+
+    integer(is), intent(out) :: iok
+
+    iok = merge(1_is, 0_is, sb_ready)
+
+  end subroutine mrsf_int_blocked
+
+!######################################################################
 ! mrsf_ext_initialise: extended method data (after mrsf_int_initialise
 ! and, if the kernel is used, after the grid initialisation)
 !   fone1(nmo,nmo): one-body operator of the CV block (published model:
@@ -203,7 +257,7 @@ contains
     if (nmo1 /= nmo) call mrsf_error('mrsf_ext_initialise: inconsistent nmo')
     if (.not. extended) call mrsf_error('mrsf_ext_initialise: mrsf_set_extended not set')
     call c2fstr(erifile1, erifile)
-    if (.not. allocated(Bcv)) call load_bcv_pass(erifile)
+    if (.not. allocated(Bcv) .and. .not. sb_ready) call load_bcv_pass(erifile)
     call ext_initialise(fone1, fcpl1, wpi1, shift1, ccp1, logical(use_kernel1), coul1, mode1, fprime1)
 
   end subroutine mrsf_ext_initialise
@@ -411,7 +465,8 @@ contains
 
   subroutine report_timings()
 
-    real(dp) :: gflop
+    real(dp)         :: gflop
+    character(len=6) :: tag
 
     if (verbose .and. (nsigma_calls > 0 .or. nxc_calls > 0 .or. novl_calls > 0)) then
        write(6,'(/,2x,a)') 'MRSF timings'
@@ -422,7 +477,7 @@ contains
           if (ninner_vecs > 0) write(6,'(2x,a,f10.2,a,i0,a)') 'inner corrections  : ', &
                time_inner, ' s (', ninner_vecs, ' kernel-free vectors)'
           write(6,'(2x,a,f10.2,a)') '  exchange term    : ', time_exch, ' s'
-          if (time_exch > 0.0_dp) then
+          if (time_exch > 0.0_dp .and. .not. sb_ready) then
              ! sweep: 2 naux nvirb^2 ncol + step 2: 2 naux nvirb nocca ncol per vector
              gflop = 2.0_dp * real(naux,dp) * real(nvirb,dp) * real(ncol,dp) &
                   * real(nvirb + nocca,dp) * real(nsigma_vecs,dp) / 1.0e9_dp
@@ -430,7 +485,9 @@ contains
                   ' GFLOP, ', gflop / time_exch, ' GFLOP/s'
           endif
           if (netens_vecs > 0) then
-             write(6,'(2x,a,f10.2,a,f10.2,a,i0,a,f10.1,a,f10.2,a)') '  exchange tensor  : build ', &
+             tag = 'tensor'
+             if (sb_ready .and. .not. sx_tensor) tag = 'sweep '
+             write(6,'(2x,3a,f10.2,a,f10.2,a,i0,a,f10.1,a,f10.2,a)') '  exchange ', tag, '  : build ', &
                   time_ebuild, ' s, sigma ', time_etens, ' s (', netens_vecs, ' vectors, ', &
                   flop_etens/1.0e9_dp, ' GFLOP, ', flop_etens/1.0e9_dp/max(time_etens,1.0e-12_dp), ' GFLOP/s)'
           endif

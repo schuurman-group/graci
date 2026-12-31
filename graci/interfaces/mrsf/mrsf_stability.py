@@ -168,7 +168,7 @@ def ensure_stable(ci, mo_ints):
     if mo_ints is None:
         mo_ints = ao2mo.Ao2mo()
         mo_ints.emo_cut = ci.mo_cutoff
-        mo_ints.run(scf, ci.precision)
+        mo_ints.run(scf, ci.precision, load_bitci=False)
     if ci.precision != 'double':
         output.print_message('stability check skipped: it requires precision = double')
         return False
@@ -183,7 +183,7 @@ def ensure_stable(ci, mo_ints):
         mrsf_init.set_frozen_core(0)
         mrsf_init.init(ci, fock_mo)
         mrsf_init.set_exchange(getattr(ci, 'exchange', 'auto'))
-        mrsf_init.init_ints(ci, ci.eri_file())
+        mrsf_init.init_ints(ci, ci.eri_file(), mo_ints=mo_ints)
         ci.nocca, ci.nvirb, ci.xdim, ci.naux = [int(x) for x in mrsf_init.dims()]
         mf = scf.pyscf_obj()
         res = _check(ci, mf, fock_mo)
@@ -212,7 +212,7 @@ def ensure_stable(ci, mo_ints):
         _print('  re-optimised reference: E = %.8f Eh (%.4f eV below the previous one)' %
                (scf.energy, (e0 - scf.energy)*27.211386245988))
         chkpt.write(scf)
-        mo_ints.run(scf, ci.precision)
+        mo_ints.run(scf, ci.precision, load_bitci=False)
         # the integral file keeps its name: drop the integrals held by the
         # library so that the next initialisation reads the new ones
         mrsf_init.finalize()

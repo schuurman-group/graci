@@ -180,6 +180,8 @@ contains
        ierr = 17
        return
     endif
+    ! a tensor in the basis of the functions of other tables is useless
+    if (dfs_ready) call df_free()
     call sym_set(code, nao, nop, fimg, fsgn, natm, aimg, ie)
     if (ie /= 0) then
        ierr = 16
@@ -258,7 +260,9 @@ contains
 !######################################################################
 ! scf_df_get: the blocks of irrep irrep (0, 1, ...) of the tensor of
 ! scf_df_build: sizes np, nq (get = 0) or B(np,nq) as well (get = 1);
-! libsym's sym_so_layout describes the pairs. ierr 7: no such tensor
+! libsym's sym_so_layout describes the pairs. get = 2: B(nq,nq) is the
+! Cholesky factor (lower triangle) of the block of the metric.
+! ierr 7: no such tensor
 !######################################################################
   subroutine scf_df_get(irrep, get, np, nq, B, ierr) bind(c, name='scf_df_get')
 
@@ -277,12 +281,47 @@ contains
     np = tb(irrep+1)%np
     nq = tb(irrep+1)%nq
     if (get == 0) return
+    if (get == 2) then
+       do q = 1, nq
+          o = int(q-1,ib)*nq
+          B(o+1:o+q-1) = 0.0_dp
+          B(o+q:o+nq) = tb(irrep+1)%L(q:nq,q)
+       enddo
+       return
+    endif
     do q = 1, nq
        o = int(q-1,ib)*np
        B(o+1:o+np) = tb(irrep+1)%B(1:np,q)
     enddo
 
   end subroutine scf_df_get
+
+!######################################################################
+! scf_df_mo: the tensor of scf_df_build in the basis of the orbitals
+! C(nao,nmo) (dfs_mo). fill = 0: only the irreps irr(nmo) of the orbitals
+! (0, 1, ...), the orbitals nm(8) per irrep and, per irrep of the aux
+! functions, the pairs np(8), the aux functions nq(8) and the offsets
+! off(8,8,8) of the blocks (g,h), g >= h, in a column; fill = 1: M as
+! well, the arrays (np,nq) of the irreps one after the other. The tensor
+! that scf_free_session keeps serves as well.
+! ierr 7: no such tensor or another number of AOs; 24: an orbital mixes
+!      irreps
+!######################################################################
+  subroutine scf_df_mo(nao, nmo, C, fill, irr, nm, np, nq, off, M, ierr) bind(c, name='scf_df_mo')
+
+    integer(is), intent(in)    :: nao, nmo, fill
+    real(dp), intent(in)       :: C(nao,nmo)
+    integer(is), intent(out)   :: irr(nmo), nm(8), np(8), nq(8), off(8,8,8), ierr
+    real(dp), intent(inout)    :: M(*)
+    integer(is) :: ie
+
+    call dfs_mo(nao, nmo, C, fill == 1, irr, nm, np, nq, off, M, ie)
+    irr = irr - 1
+    ierr = 0
+    if (ie == 1) ierr = 7
+    if (ie == 2) ierr = 24
+
+  end subroutine scf_df_mo
 
 !######################################################################
 ! checks shared by scf_run and scf_fock_eval; ierr 7: no operator, 8: XC
@@ -1024,16 +1063,31 @@ contains
 ! scf_free: release everything
 !######################################################################
   subroutine scf_free() bind(c, name='scf_free')
+    call scf_free_session()
+    call df_free()
+    call sym_release()
+  end subroutine scf_free
+
+!######################################################################
+! scf_free_session: everything but the DF tensor of scf_df_build and the
+! tables of the group, which scf_df_mo and scf_df_get still need; they
+! are released by scf_free or by the next scf_set_operator
+!######################################################################
+  subroutine scf_free_session() bind(c, name='scf_free_session')
     call grid_free()
     call gto_free()
-    call df_free()
+    if (dfs_ready) then
+       call dfs_free_density()
+    else
+       call df_free()
+       call sym_release()
+    endif
     call fock_free()
     call xc_release()
     call solver_free()
     call cint_free()
-    call sym_release()
     basis_stamp = ''
     op_set = .false.
-  end subroutine scf_free
+  end subroutine scf_free_session
 
 end module scf_interface

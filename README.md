@@ -79,14 +79,29 @@ symmetry-adapted functions: libscf makes the density-fitting tensor
 itself, one block per irrep of the auxiliary functions, from the
 integrals over the auxiliary functions on symmetry-unique atoms (about
 one eighth of the memory of the full tensor in D2h, and up to 50 times
-fewer operations for the exchange). The full tensor of PySCF is made only
-if a later section needs it for the transformation to molecular orbitals
-(MRSF-TDDFT, DFT/MRCI). $scf jk_symmetry = false (default true) uses the
-full tensor in the SCF as well (the results agree to better than 1e-10
-Hartree); this also happens, with a note in the output, if the auxiliary
-basis is linearly dependent. The remaining matrix algebra of the SCF is
-always done irrep by irrep. A start density that does not have the
-symmetry of the molecule is projected onto the point group.
+fewer operations for the exchange). $scf jk_symmetry = false (default
+true) uses the full tensor of PySCF instead (the SCF energies agree to
+better than 1e-10 Hartree); this also happens, with a note in the output,
+if the auxiliary basis is linearly dependent. The remaining matrix
+algebra of the SCF is always done irrep by irrep. A start density that
+does not have the symmetry of the molecule is projected onto the point
+group.
+
+The integrals over molecular orbitals for DFT/MRCI, DFT/MRCI(2) and
+MRSF-TDDFT are made from the same blocks and stay blocked, so that only
+the integrals allowed by symmetry are stored and contracted:
+- DFT/MRCI and DFT/MRCI(2) read them from 2e_eri_<scf label>.h5, which
+  then has a compact format and is smaller by about the order of the
+  group. GRaCI recognises the format; versions of GRaCI without it cannot
+  read such a file.
+- MRSF-TDDFT takes them from memory, writes no two-electron file, and
+  works irrep by irrep in the sigma vectors, the Z-vector equations and
+  the gradient and coupling intermediates. The blocks are always double
+  precision and always kept in memory: the $mrsftddft keywords precision
+  and vv_storage have no effect on them.
+The full tensor is used, as without symmetry, with backend = pyscf, with
+jk_symmetry = false, and (with a note in the output) if an orbital does
+not belong to one irrep.
 
 In the triplet states of linear molecules the open shells can come from
 a degenerate pair of pi orbitals. Which partner is occupied in the first

@@ -36,6 +36,12 @@
 !
 ! The factor, j and Y of the last call are kept for the gradient
 ! (dfs_fitted).
+!
+! MO basis (dfs_mo), for orbitals that belong to one irrep each, X_g
+! their coefficients in the SOs of g:
+!     M^Q_gh = X_g^T B^Q_gh X_h,
+! the same blocks as in the SO basis, (nmo_g, nmo_h) in place of
+! (n_g, n_h).
 !**********************************************************************
 module scf_df_sym
 
@@ -95,23 +101,31 @@ contains
 
   subroutine dfs_free()
     integer(is) :: g
+    call dfs_free_density()
     do g = 1, 8
        if (allocated(tb(g)%B)) deallocate(tb(g)%B)
        if (allocated(tb(g)%L)) deallocate(tb(g)%L)
+       tb(g)%np = 0; tb(g)%nq = 0; tb(g)%off = -1
+    enddo
+    if (allocated(tk_g)) deallocate(tk_g, tk_q)
+    dfs_ready = .false.
+    dfs_naux = 0
+  end subroutine dfs_free
+
+  ! what belongs to the last density; the tensor stays
+  subroutine dfs_free_density()
+    integer(is) :: g
+    do g = 1, 8
        if (allocated(xs(g)%X)) deallocate(xs(g)%X)
        if (allocated(xs(g)%col)) deallocate(xs(g)%col)
-       tb(g)%np = 0; tb(g)%nq = 0; tb(g)%off = -1
        xs(g)%nc = 0; xs(g)%no = 0
     enddo
     if (allocated(xfa)) deallocate(xfa)
     if (allocated(jqs)) deallocate(jqs)
     if (allocated(Yb)) deallocate(Yb)
-    if (allocated(tk_g)) deallocate(tk_g, tk_q)
     kfa = 0; kfb = 0
     ys_valid = .false.
-    dfs_ready = .false.
-    dfs_naux = 0
-  end subroutine dfs_free
+  end subroutine dfs_free_density
 
 !######################################################################
 ! dfs_build: the tensor from the shells given to cint_set (scf_cint)
@@ -786,5 +800,112 @@ contains
     !$omp end parallel do
 
   end subroutine dfs_fitted
+
+!######################################################################
+! dfs_mo: the tensor in the basis of the orbitals C(nao,nmo), which have
+! to belong to one irrep each.
+!   irr(nmo)     irreps of the orbitals (1, 2, ...)
+!   nm(8)        orbitals per irrep; within an irrep they keep the order
+!                of C
+!   np, nq, off  per irrep G of the aux functions: pairs, aux functions
+!                and offsets of the blocks (g,h), as in tb(G)
+!   M            the arrays (np(G),nq(G)) one after the other (fill)
+! One task per column Q: both products stay in the cache of a thread.
+! ierr 1: no tensor or another number of AOs; 2: an orbital mixes irreps
+!######################################################################
+  subroutine dfs_mo(nao, nmo, C, fill, irr, nm, np, nq, off, M, ierr)
+
+    integer(is), intent(in)  :: nao, nmo
+    real(dp), intent(in)     :: C(nao,nmo)
+    logical, intent(in)      :: fill
+    integer(is), intent(out) :: irr(nmo), nm(8), np(8), nq(8), off(8,8,8), ierr
+    real(dp), intent(inout)  :: M(*)
+
+    type xblock_t
+       real(dp), allocatable :: X(:,:)             ! (so_n(g), nm(g))
+    end type xblock_t
+    type(xblock_t) :: xm(8)
+    real(dp), allocatable :: Cs(:,:), W(:)
+    integer(is) :: so0(8), k(8), g, h, GG, j, l, q, ng, nh, ie, nwx
+    integer(ib) :: m0(8), o
+    real(dp)    :: r(8), tot
+
+    irr = 0; nm = 0; np = 0; nq = 0; off = -1
+    ierr = 1
+    if (.not. dfs_ready .or. nao /= sym_nfn .or. nmo < 1) return
+    ierr = 0
+
+    ! coefficients in the SO basis; the irrep of every orbital
+    so0 = 0
+    do g = 2, sym_nop
+       so0(g) = so0(g-1) + so_n(g-1)
+    enddo
+    allocate(Cs(nao,nmo))
+    !$omp parallel do private(j, g, l, r, tot) schedule(static) reduction(max:ierr)
+    do j = 1, nmo
+       r = 0.0_dp
+       Cs(:,j) = 0.0_dp
+       do g = 1, sym_nop
+          do l = 1, nao
+             if (so_idx(l,g) > 0) Cs(so0(g)+so_idx(l,g),j) = Cs(so0(g)+so_idx(l,g),j) + so_coef(l,g)*C(l,j)
+          enddo
+          r(g) = sum(Cs(so0(g)+1:so0(g)+so_n(g),j)**2)
+       enddo
+       irr(j) = maxloc(r(1:sym_nop), 1)
+       tot = sum(r)
+       r(irr(j)) = 0.0_dp
+       if (.not. sqrt(sum(r)) <= pure_tol*sqrt(tot)) ierr = 2
+    enddo
+    !$omp end parallel do
+    if (ierr /= 0) return
+
+    do g = 1, sym_nop
+       nm(g) = count(irr == g)
+       allocate(xm(g)%X(max(so_n(g),1),max(nm(g),1)))
+    enddo
+    k = 0
+    do j = 1, nmo
+       g = irr(j)
+       k(g) = k(g) + 1
+       xm(g)%X(1:so_n(g),k(g)) = Cs(so0(g)+1:so0(g)+so_n(g),j)
+    enddo
+    deallocate(Cs)
+    o = 0
+    m0 = 0
+    do GG = 1, sym_nop
+       nq(GG) = tb(GG)%nq
+       call sym_so_layout(sym_code, GG-1, nm, off(1,1,GG), np(GG), ie)
+       if (ie /= 0) call sym_abort('sym_so_layout', ie)
+       m0(GG) = o
+       o = o + int(np(GG),ib)*int(nq(GG),ib)
+    enddo
+    if (.not. fill) return
+
+    nwx = max(1, maxval(so_n(1:sym_nop))*maxval(nm))
+    !$omp parallel private(l, GG, q, g, h, ng, nh, o, W)
+    call blas_sequential()
+    allocate(W(nwx))
+    !$omp do schedule(dynamic,2)
+    do l = 1, dfs_naux
+       GG = tk_g(l)
+       q = tk_q(l)
+       do h = 1, sym_nop
+          g = sym_prod(h,GG)
+          if (g < h) cycle
+          ng = so_n(g); nh = so_n(h)
+          if (nm(g) == 0 .or. nm(h) == 0) cycle
+          o = m0(GG) + int(q-1,ib)*np(GG) + off(g,h,GG) + 1
+          call dgemm('N', 'N', ng, nm(h), nh, 1.0_dp, tb(GG)%B(tb(GG)%off(g,h)+1,q), ng, xm(h)%X, &
+               size(xm(h)%X,1), 0.0_dp, W, ng)
+          call dgemm('T', 'N', nm(g), nm(h), ng, 1.0_dp, xm(g)%X, size(xm(g)%X,1), W, ng, 0.0_dp, &
+               M(o), nm(g))
+       enddo
+    enddo
+    !$omp end do
+    deallocate(W)
+    call blas_restore()
+    !$omp end parallel
+
+  end subroutine dfs_mo
 
 end module scf_df_sym

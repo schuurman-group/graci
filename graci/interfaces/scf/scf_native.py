@@ -20,9 +20,12 @@ J and K are made in the basis of the symmetry-adapted functions: the
 library builds the DF tensor itself, block by block, from the integrals
 over the auxiliary functions on symmetry-unique atoms (scf_df_build). It is
 PySCF's tensor up to a rotation of the auxiliary index, so J and K are the
-same operators. PySCF's tensor is then made only if a later step asks for it
-(Scf.df_tensor). $scf jk_symmetry = false switches this off, and an
+same operators. $scf jk_symmetry = false switches this off, and an
 auxiliary basis that is linearly dependent needs PySCF's tensor as well.
+The library keeps its tensor after the SCF for the MO transformation
+(blocked_mo_tensor, core/ao2mo.py), which can also have it rebuilt
+(checkpoint restarts); PySCF's tensor is then made only if a later step
+asks for it (Scf.df_tensor).
 """
 
 import os
@@ -43,6 +46,11 @@ CONV_TOL_GRAD_GRADIENT = 1e-6
 
 # cycles with exact spin Fock matrices before the open-row shortcut
 EXACT_UNTIL = 3
+
+# the symmetry-blocked DF tensor that the library holds after an SCF:
+# 'key' (tensor_key), 'sym' (Symmetry object) and 'aux' (SOBasis of the
+# auxiliary functions); empty: none
+_kept = {}
 
 
 def check_input(scf_obj, mf):
@@ -138,6 +146,54 @@ def df_tensor(mf):
     return cderi
 
 
+def symmetry_orbitals(pymol, sym_obj, tables):
+    """symmetry-adapted orbitals in irrep blocks for scf_set_operator:
+    (so, nso, irrid), libsym's, else (a group it does not have) PySCF's"""
+    nao = pymol.nao_nr()
+    if sym_obj is not None:
+        so_basis = sym_obj.so_basis(tables)
+        so = so_basis.matrix()
+        irrid = np.nonzero(so_basis.nso[:sym_obj.nop])[0].astype(np.int32)
+        nso = np.array(so_basis.nso[irrid], dtype=np.int32)
+    elif pymol.symmetry:
+        so = np.asfortranarray(np.hstack(pymol.symm_orb), dtype=float)
+        nso = np.array([b.shape[1] for b in pymol.symm_orb], dtype=np.int32)
+        irrid = np.array(pymol.irrep_id, dtype=np.int32)
+    else:
+        so = np.asfortranarray(np.eye(nao))
+        nso = np.array([nao], dtype=np.int32)
+        irrid = np.array([0], dtype=np.int32)
+    return so, nso, irrid
+
+
+def set_operator(h, S, enuc, B, xc, nspin, orbitals):
+    """scf_set_operator with the full DF tensor B, or None: no tensor yet;
+    xc: libxc_components and the exact-exchange fraction (functional);
+    orbitals: symmetry_orbitals"""
+    ids, fam, coefs, cx = xc
+    nfunc = len(ids)
+    ids_a = np.array(ids if nfunc > 0 else [0], dtype=np.int32)
+    fam_a = np.array(fam if nfunc > 0 else [0], dtype=np.int32)
+    coef_a = np.array(coefs if nfunc > 0 else [0.0], dtype=float)
+    so, nso, irrid = orbitals
+    ierr = libs.lib_func('scf_set_operator',
+                         [h.shape[0], 0 if B is None else B.shape[0], h, S, enuc,
+                          np.zeros((1, 1), order='F') if B is None else B.T, cx, nfunc, ids_a,
+                          fam_a, coef_a, nspin, nso.size, nso, irrid, so, 0])
+    if ierr != 0:
+        sys.exit('\n scf_set_operator: error ' + str(ierr) + '\n')
+
+
+def set_symmetry(pymol, sym_obj, tables, skeleton):
+    """libsym's tables for the library session; skeleton: the grid of the
+    session holds the symmetry-unique points"""
+    ierr = libs.lib_func('scf_set_symmetry',
+                         [sym_obj.code, pymol.nao_nr(), sym_obj.nop, tables[0], tables[1], pymol.natm,
+                          sym_obj.img, 1 if skeleton else 0, 0])
+    if ierr != 0:
+        sys.exit('\n scf_set_symmetry: error ' + str(ierr) + '\n')
+
+
 def df_blocked(pymol, auxmol, sym_obj):
     """
     the DF tensor in the basis of the symmetry-adapted functions, built in
@@ -148,7 +204,8 @@ def df_blocked(pymol, auxmol, sym_obj):
     """
     naux = int(auxmol.nao_nr())
     try:
-        pimg, psgn = sym_obj.basis_tables(auxmol)
+        tables = sym_obj.basis_tables(auxmol)
+        pimg, psgn = tables
     except sym.SymmetryError as err:
         return None, 'auxiliary basis: ' + str(err)
     ierr = libs.lib_func('scf_set_aux_symmetry', [naux, sym_obj.nop, pimg, psgn, 0])
@@ -164,7 +221,93 @@ def df_blocked(pymol, auxmol, sym_obj):
     if ierr != 0:
         sys.exit('\n scf_df_build: error ' + str(ierr) + '\n')
     keys = ['time_metric', 'time_int', 'time_solve', 'time_total', 'bytes', 'values', 'values_all', 'tasks']
-    return dict(zip(keys, [float(x) for x in stats])), ''
+    stats = dict(zip(keys, [float(x) for x in stats]))
+    stats['aux_tables'] = tables
+    return stats, ''
+
+
+def tensor_key(scf_obj):
+    """identity of the DF tensor of an Scf object: label, geometry, bases
+    and point group"""
+    pymol = scf_obj.mol.pymol()
+    return (str(scf_obj.label), scf_obj.geom_hash(), pymol.nao_nr(), str(scf_obj.mol.basis),
+            str(scf_obj.mol.ri_basis), str(getattr(pymol, 'groupname', 'C1')))
+
+
+def release_blocked():
+    """drop the tensor that the library has kept"""
+    if _kept:
+        _kept.clear()
+        libs.lib_func('scf_free', [])
+
+
+def blocked_mo_tensor(scf_obj, orbs):
+    """
+    The symmetry-blocked DF tensor in the basis of the orbitals
+    orbs[nao, nmo] (scf_df_mo), from the tensor that the last SCF left in
+    the library or, if it is not there, from a new one. Returns (dict, '')
+    or (None, reason) if the full tensor has to be used (reason '': no
+    native SCF, no point group or jk_symmetry off):
+      sym            Symmetry object
+      irr            irreps of the orbitals (0, 1, ...)
+      nmo, npair, naux, offs
+                     per irrep: orbitals, pairs, aux functions; offsets
+                     (8, 8, 8) of the blocks (g, h), g >= h, last index
+                     the irrep of the aux functions
+      data           the arrays (npair, naux) of the irreps, one after the
+                     other, Fortran order
+      L              Cholesky factors of the blocks of the metric
+      aux            SOBasis of the auxiliary functions
+      rebuilt, time_ao, time_mo
+    The library drops its tensor.
+    """
+    if str(getattr(scf_obj, 'backend', 'pyscf')).lower() != 'native' or \
+            not getattr(scf_obj, 'jk_symmetry', True) or not scf_obj.mol.use_df:
+        return None, ''
+    libs.lib_load('scf')
+    pymol = scf_obj.mol.pymol()
+    t0 = time.time()
+    rebuilt = _kept.get('key') != tensor_key(scf_obj)
+    if rebuilt:
+        release_blocked()
+        sym_obj, tables, note = symmetry_tables(pymol)
+        if sym_obj is None:
+            return None, note
+        auxmol = df.addons.make_auxmol(pymol, scf_obj.mol.ri_basis)
+        S = np.asfortranarray(pymol.intor_symmetric('int1e_ovlp'), dtype=float)
+        set_basis(pymol)
+        set_operator(S, S, 0., None, ([], [], [], 1.), 1, symmetry_orbitals(pymol, sym_obj, tables))
+        set_symmetry(pymol, sym_obj, tables, False)
+        stats, note = df_blocked(pymol, auxmol, sym_obj)
+        if stats is None:
+            libs.lib_func('scf_free', [])
+            return None, note
+        _kept.update(key=tensor_key(scf_obj), sym=sym_obj, aux=sym_obj.so_basis(stats['aux_tables']))
+    t1 = time.time()
+    sym_obj, aux = _kept['sym'], _kept['aux']
+    C = np.asfortranarray(orbs, dtype=float)
+    nao, nmo = C.shape
+    irr = np.zeros(nmo, dtype=np.int32)
+    nm, npair, naux = [np.zeros(8, dtype=np.int32) for i in range(3)]
+    offs = np.zeros((8, 8, 8), dtype=np.int32, order='F')
+    ierr = libs.lib_func('scf_df_mo', [nao, nmo, C, 0, irr, nm, npair, naux, offs, np.zeros(1), 0])[-1]
+    if ierr == 24:
+        release_blocked()
+        return None, 'orbitals that mix irreps'
+    if ierr != 0:
+        sys.exit('\n scf_df_mo: error ' + str(ierr) + '\n')
+    data = np.empty(int(np.sum(npair.astype(np.int64)*naux)))
+    ierr = libs.lib_func('scf_df_mo', [nao, nmo, C, 1, irr, nm, npair, naux, offs, data, 0])[-1]
+    if ierr != 0:
+        sys.exit('\n scf_df_mo: error ' + str(ierr) + '\n')
+    L = []
+    for g in range(sym_obj.nop):
+        L.append(np.zeros((naux[g], naux[g]), order='F'))
+        if naux[g] > 0:
+            libs.lib_func('scf_df_get', [g, 2, 0, 0, L[g], 0])
+    release_blocked()
+    return {'sym': sym_obj, 'irr': irr, 'nmo': nm, 'npair': npair, 'naux': naux, 'offs': offs, 'data': data,
+            'L': L, 'aux': aux, 'rebuilt': rebuilt, 'time_ao': t1 - t0, 'time_mo': time.time() - t1}, ''
 
 
 def guess_factors(scf_obj, mf, pymol, guess, nalpha, nbeta):
@@ -302,56 +445,29 @@ def run(scf_obj, pymol, guess):
             coords = np.ascontiguousarray(coords[unique[0]])
             weights = np.ascontiguousarray(weights[unique[0]]*unique[1])
 
-    # symmetry-adapted orbitals: libsym's, else (a group it does not have)
-    # PySCF's
-    if sym_obj is not None:
-        so_basis = sym_obj.so_basis(tables)
-        so = so_basis.matrix()
-        irrid = np.nonzero(so_basis.nso[:sym_obj.nop])[0].astype(np.int32)
-        nso = np.array(so_basis.nso[irrid], dtype=np.int32)
-    elif pymol.symmetry:
-        so = np.asfortranarray(np.hstack(pymol.symm_orb), dtype=float)
-        nso = np.array([b.shape[1] for b in pymol.symm_orb], dtype=np.int32)
-        irrid = np.array(pymol.irrep_id, dtype=np.int32)
-    else:
-        so = np.asfortranarray(np.eye(nao))
-        nso = np.array([nao], dtype=np.int32)
-        irrid = np.array([0], dtype=np.int32)
+    # symmetry-adapted orbitals
+    orbitals = symmetry_orbitals(pymol, sym_obj, tables)
 
     # start factor
     X0, k0b = guess_factors(scf_obj, mf, pymol, guess, nalpha, nbeta)
     X0 = np.asfortranarray(X0, dtype=float)
 
     # library session (freed at the end: the grid and the DF pointer are
-    # specific to this geometry)
+    # specific to this geometry; the symmetry-blocked tensor is kept for
+    # the MO transformation)
+    release_blocked()
     set_basis(pymol)
     if nfunc > 0:
         ierr = libs.lib_func('scf_set_grid',
                              [weights.size, coords.T, weights, ncomp, float(scf_obj.mem_budget), '', 0])
         if ierr != 0:
             sys.exit('\n scf_set_grid: error ' + str(ierr) + '\n')
-    ids_a = np.array(ids if nfunc > 0 else [0], dtype=np.int32)
-    fam_a = np.array(fam if nfunc > 0 else [0], dtype=np.int32)
-    coef_a = np.array(coefs if nfunc > 0 else [0.0], dtype=float)
-
-    def set_operator(B):
-        """the operator with the full DF tensor B, or None: no tensor yet"""
-        ierr = libs.lib_func('scf_set_operator',
-                             [nao, 0 if B is None else B.shape[0], h, S, enuc,
-                              np.zeros((1, 1), order='F') if B is None else B.T, cx, nfunc, ids_a,
-                              fam_a, coef_a, nspin, nso.size, nso, irrid, so, 0])
-        if ierr != 0:
-            sys.exit('\n scf_set_operator: error ' + str(ierr) + '\n')
-
-    set_operator(cderi)
+    xc = (ids, fam, coefs, cx)
+    set_operator(h, S, enuc, cderi, xc, nspin, orbitals)
     # point group: tables for the petite list of the gradient integrals
     # and, with unique grid points, the skeleton quadrature
     if sym_obj is not None:
-        ierr = libs.lib_func('scf_set_symmetry',
-                             [sym_obj.code, nao, sym_obj.nop, tables[0], tables[1], pymol.natm,
-                              sym_obj.img, 1 if unique is not None else 0, 0])
-        if ierr != 0:
-            sys.exit('\n scf_set_symmetry: error ' + str(ierr) + '\n')
+        set_symmetry(pymol, sym_obj, tables, unique is not None)
     # the DF tensor in the symmetry-adapted basis, else PySCF's
     df_stats = None
     if blocked:
@@ -359,7 +475,7 @@ def run(scf_obj, pymol, guess):
         df_stats, df_note = df_blocked(pymol, auxmol, sym_obj)
         if df_stats is None:
             cderi = df_tensor(mf)
-            set_operator(cderi)
+            set_operator(h, S, enuc, cderi, xc, nspin, orbitals)
         t_df = time.time() - t0
         t_data += t_df if df_stats is None else 0.0
 
@@ -395,7 +511,11 @@ def run(scf_obj, pymol, guess):
         petite = sym_obj if getattr(scf_obj, 'grad_symmetry', True) else None
         grad, grad_info = scf_grad.gradient(scf_obj, mf, pymol, auxmol, cderi, Fa, Fb, unique=unique,
                                             petite=petite)
-    libs.lib_func('scf_free', [])
+    if ierr == 0 and info[0] == 1 and df_stats is not None:
+        libs.lib_func('scf_free_session', [])
+        _kept.update(key=tensor_key(scf_obj), sym=sym_obj, aux=sym_obj.so_basis(df_stats['aux_tables']))
+    else:
+        libs.lib_func('scf_free', [])
     if ierr != 0:
         sys.exit('\n scf_run: error ' + str(ierr) + '\n')
 

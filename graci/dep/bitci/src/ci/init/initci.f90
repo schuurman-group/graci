@@ -271,6 +271,7 @@ subroutine bitci_int_initialize(integral_src, integral_method, &
   use iomod
   use exactmod
   use dfmod
+  use df_symmod
   use iso_c_binding, only: C_CHAR
 
 #ifdef CBINDING
@@ -326,7 +327,8 @@ subroutine bitci_int_initialize(integral_src, integral_method, &
 
 !----------------------------------------------------------------------
 ! first identify what kind of integral method we're using:
-! exact, or density df
+! exact, density fitting (df) or density fitting in compact form for
+! orbitals that belong to irreps (df_sym)
 !----------------------------------------------------------------------
   if (trim(adjustl(int_method)) .eq. 'exact') then
      select case(trim(adjustl(int_precision)))
@@ -349,6 +351,17 @@ subroutine bitci_int_initialize(integral_src, integral_method, &
            allocate(df_sp::bitci_ints)
          case ('double')
            allocate(df_dp::bitci_ints)
+         case default
+           stop 'precision not recognized in bitci_init_intgrals: '&
+                 //trim(adjustl(int_precision))
+     end select
+
+  else if (trim(adjustl(int_method)) .eq. 'df_sym') then
+     select case(trim(adjustl(int_precision)))
+         case ('single')
+           allocate(df_sym_sp::bitci_ints)
+         case ('double')
+           allocate(df_sym_dp::bitci_ints)
          case default
            stop 'precision not recognized in bitci_init_intgrals: '&
                  //trim(adjustl(int_precision))

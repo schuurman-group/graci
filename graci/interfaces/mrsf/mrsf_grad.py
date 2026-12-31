@@ -18,9 +18,11 @@ def farr(a):
 def grad_init(eri_file):
     """load the hole-particle DF block (from the resident blocks of an
     extended session, else a second pass over the integral file, written
-    on demand); returns the error code (0 = ok)"""
-    import graci.core.ao2mo as ao2mo
-    ao2mo.ensure_file(eri_file)
+    on demand; nothing to do for integrals in symmetry blocks); returns the
+    error code (0 = ok)"""
+    if libs.lib_func('mrsf_int_blocked', (0,)) == 0:
+        import graci.core.ao2mo as ao2mo
+        ao2mo.ensure_file(eri_file)
     return libs.lib_func('mrsf_grad_init', (eri_file, 0))
 
 
@@ -110,6 +112,15 @@ def fam_outer(F, i0, i1, j0, j1, mats, vecs):
     libs.lib_func('mrsf_grad_fam_outer', (nt, n1, n2, nq, i0 + 1, i1, j0 + 1, j1, M, V, F))
 
 
+def metric_rotate(A, nso, LG, idx, coef):
+    """A(n, naux) in the symmetry-adapted auxiliary basis -> A L^-1 (n, naux),
+    L = U diag(L_G): LG the factors L_G one after the other, idx and coef the
+    tables of U (sym.SOBasis)"""
+    B = np.empty(A.shape, order='F')
+    libs.lib_func('mrsf_metric_rotate', (A.shape[0], A.shape[1], nso, LG, idx, coef, A, B))
+    return B
+
+
 def booq(dims):
     """copy of the hole-hole DF block B^Q_hh' (nocca, nocca, naux)"""
     nocca, nvirb, naux = dims
@@ -192,6 +203,14 @@ def zvec_setup(nao, lz, fa, fb):
     hdiag = fzeros(lz)
     libs.lib_func('mrsf_zvec_setup', (nao, lz, farr(fa), farr(fb), hdiag))
     return hdiag
+
+
+def zvec_set_mask(mask):
+    """rotations that are allowed by symmetry (logical array of length lz):
+    the products of the Z-vector operator are set to zero elsewhere, until
+    zvec_set_mask(None) or a new zvec_setup"""
+    m = np.zeros(1, dtype=np.int32) if mask is None else np.asarray(mask, dtype=np.int32)
+    libs.lib_func('mrsf_zvec_set_mask', (0 if mask is None else m.size, m))
 
 
 def zvec_free():

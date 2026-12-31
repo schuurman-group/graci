@@ -429,7 +429,7 @@ def xc_gradient_terms(pymol, xc, grids, X, kb, unique=True):
         'scf_xcgrad', [nao, ka, int(kb), X, len(ids), np.array(ids, dtype=np.int32),
                        np.array(fam, dtype=np.int32), np.array(coefs, dtype=float), 2 if ka > kb else 1,
                        natm, ng, xyz, w, own, defix, detr, q, 0.0, ts, 0])
-    libs.lib_func('scf_free', [])
+    libs.lib_func('scf_free_session', [])
     if ierr != 0:
         sys.exit('\n scf_xcgrad: error ' + str(ierr) + '\n')
     response = None

@@ -3,8 +3,13 @@ Module for initialising/finalising the mrsf (MRSF-TDDFT) library
 """
 
 import numpy as np
+import scipy.linalg
 import graci.core.libs as libs
 import graci.core.ao2mo as ao2mo
+
+# metric of the auxiliary basis of the integrals in symmetry blocks that the
+# library holds (see metric)
+_held = {}
 
 
 def stamp(ci_method):
@@ -43,9 +48,11 @@ def init(ci_method, fock_mo):
 
 #
 def init_ints(ci_method, eri_file, mo_ints=None, mem_budget=None):
-    """load the density-fitted MO integrals: from the packed tensor that
-    the Ao2mo object mo_ints holds in memory when it belongs to the same
-    geometry and MOs (double precision), otherwise from eri_file. The
+    """load the density-fitted MO integrals. With a point group and the
+    native SCF: in symmetry blocks (ao2mo.BlockedTensor), from the Ao2mo
+    object mo_ints if it holds them for the same geometry and MOs, else made
+    here; no file is involved. Otherwise the packed tensor that mo_ints
+    holds in memory (double precision) or the one in eri_file. The
     stamp (geometry + MOs) is part of the library's reuse key, so a file
     rewritten under the same name at another geometry is never mistaken
     for the loaded integrals. mem_budget (GB): budget for the exchange
@@ -53,6 +60,8 @@ def init_ints(ci_method, eri_file, mo_ints=None, mem_budget=None):
 
     stmp = stamp(ci_method)
     budget = float(ci_method.mem_budget if mem_budget is None else mem_budget)
+    if load_blocks(ci_method, eri_file, stmp, budget, mo_ints):
+        return
     eri_mem = getattr(mo_ints, 'eri_mo', None) if mo_ints is not None else None
     if eri_mem is not None and mo_ints.stamp == stmp \
             and ci_method.precision == 'double' \
@@ -71,6 +80,45 @@ def init_ints(ci_method, eri_file, mo_ints=None, mem_budget=None):
         libs.lib_func('mrsf_int_initialise', args)
 
     return
+
+#
+def load_blocks(ci_method, eri_file, stmp, budget, mo_ints):
+    """the integrals in symmetry blocks: True if the library holds them now,
+    False if they are not made in this form for this reference. The
+    library works on a copy sorted by orbital class; the tensor in mo_ints
+    is dropped"""
+
+    own = mo_ints is not None and mo_ints.stamp == stmp
+    if own and not mo_ints.is_blocked:
+        return False
+    if libs.lib_func('mrsf_int_reuse_blocks', (eri_file, budget, stmp, 0)) == 0:
+        blk = mo_ints.blocks if own else None
+        if blk is None:
+            blk, note = ao2mo.blocked_tensor(ci_method.scf, ci_method.mos)
+            if blk is None:
+                return False
+        i32 = lambda a: np.asfortranarray(a, dtype=np.int32)
+        libs.lib_func('mrsf_int_load_blocks', (eri_file, budget, stmp, blk.norb, blk.sym.nop, i32(blk.irr),
+                                               i32(blk.nmo), i32(blk.npair), i32(blk.naux), i32(blk.offs), blk.data))
+        _held.update(L=blk.L, aux=blk.aux)
+    if own:
+        mo_ints.blocks = None
+    return True
+
+#
+def blocked():
+    """True if the library holds the integrals in symmetry blocks"""
+
+    return libs.lib_func('mrsf_int_blocked', (0,)) != 0
+
+#
+def metric(auxmol):
+    """mrsf_dfgrad.Metric of the auxiliary basis of the loaded integrals"""
+
+    from graci.interfaces.mrsf import mrsf_dfgrad
+    if blocked():
+        return mrsf_dfgrad.Metric.blocked(_held['L'], _held['aux'])
+    return mrsf_dfgrad.Metric(scipy.linalg.cholesky(auxmol.intor('int2c2e', hermi=1), lower=True))
 
 #
 def set_extended(flag):
@@ -115,7 +163,8 @@ def init_ext(ci_method, fone, fcpl, wpi, shift, coul, mode, eri_file):
     nmo = int(ci_method.nmo)
     # the particle-core block is read from the file when the integrals were
     # loaded by a standard section before (the file may still be unwritten)
-    ao2mo.ensure_file(eri_file)
+    if not blocked():
+        ao2mo.ensure_file(eri_file)
     fone = np.asfortranarray(np.asarray(fone, dtype=float).reshape(nmo, nmo))
     fcpl = np.asfortranarray(np.asarray(fcpl, dtype=float).reshape(nmo, nmo, 3))
     wpi = np.asfortranarray(np.asarray(wpi, dtype=float).reshape(3))

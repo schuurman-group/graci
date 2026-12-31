@@ -8,7 +8,7 @@ Each entry carries B-space (Cholesky aux basis) families
 and its symmetrised three-index density in the raw aux basis is
   Gamma^P = sum_f (L_f^P R_f^T + R_f L_f^P^T),
   f=1: L_1^P = 1/2 (C_H Ghh^P + C_P F^P^T), R_1 = C_H ;  f=2: L_2^P = C_P Yf^P, R_2 = C_P Xt
-with Ghh^P etc. the L^-T rotated families.  The contribution to the gradient is
+with Ghh^P etc. the L^-T rotated families ((P|Q) = L L^T, class Metric).  The contribution to the gradient is
   dE/dR_A^x = -4 sum_{mu in A,nu,P} (nabla_x mu nu|P) Gamma^P_{mu nu}
               -2 sum_{P in A,mu nu} (mu nu|nabla_x P) Gamma^P_{mu nu}
               + sum_{P in A,Q} (nabla_x P|Q) (gamma + gamma^T)_{PQ},  gamma = L^-T g L^-1.
@@ -31,13 +31,82 @@ only to the rounding error times the condition number of (P|Q).
 """
 import time
 import numpy as np
-from scipy.linalg.blas import dtrsm
+import scipy.sparse
+from scipy.linalg.blas import dtrsm, dtrmm
+import graci.interfaces.mrsf.mrsf_grad as mrsf_grad
 import graci.interfaces.scf.scf_grad as scf_grad
 
 
 # largest deviation from the point group (relative) for which the
 # symmetry-unique atom triples are used
 SYM_TOL = 1.e-8
+
+
+class Metric:
+    """
+    A factor L of the auxiliary Coulomb metric, (P|Q) = L L^T, that defines
+    the auxiliary basis (index Q) of the three-index MO integrals:
+      Metric(L)            lower triangular Cholesky factor: PySCF's tensor
+      Metric.blocked(L, aux)
+                           L = U diag(L_G): the symmetry-blocked tensor
+                           (ao2mo.BlockedTensor): L_G the Cholesky factors
+                           of the irreps, U the symmetry-adapted auxiliary
+                           functions (sym.SOBasis); Q runs irrep by irrep
+    """
+    def __init__(self, L):
+        self.n = L.shape[0]
+        self.blocks = [(0, np.asfortranarray(L, dtype=float))]
+        self.U = None
+
+    @classmethod
+    def blocked(cls, L, aux):
+        self = cls.__new__(cls)
+        self.n = aux.n
+        self.blocks, k = [], 0
+        for LG in L:
+            if LG.shape[0] > 0:
+                self.blocks.append((k, np.asfortranarray(LG, dtype=float)))
+            k += LG.shape[0]
+        self.U = scipy.sparse.csr_matrix(aux.matrix())
+        self.tables = (aux.nso, np.concatenate([LG.ravel(order='F') for _, LG in self.blocks]), aux.idx, aux.coef)
+        return self
+
+    @staticmethod
+    def of(L):
+        return L if isinstance(L, Metric) else Metric(L)
+
+    def rotate_right(self, A, overwrite=False):
+        """A(..., naux) F-ordered -> A L^-1 over the last index"""
+        shape = A.shape
+        n = int(np.prod(shape[:-1]))
+        B = np.asfortranarray(A, dtype=float).reshape(n, shape[-1], order='F')
+        if self.U is None:
+            X = dtrsm(1.0, self.blocks[0][1], B, side=1, lower=1, trans_a=0, overwrite_b=int(overwrite))
+        else:
+            X = mrsf_grad.metric_rotate(B, *self.tables)
+        return X.reshape(shape, order='F')
+
+    def gamma(self, g):
+        """L^-T g L^-1 of a two-index density g in the basis Q"""
+        Y = self.rotate_right(np.asfortranarray(g, dtype=float))
+        return np.asfortranarray(self.rotate_right(np.asfortranarray(Y.T)).T)
+
+    def apply(self, v):
+        """L v for the columns of v"""
+        w = np.zeros(v.shape)
+        for k, LG in self.blocks:
+            m = LG.shape[0]
+            w[k:k+m] = dtrmm(1.0, LG, v[k:k+m], side=0, lower=1)
+        return w if self.U is None else self.U @ w
+
+    def apply_t(self, v):
+        """L^T v for the columns of v"""
+        v = v if self.U is None else self.U.T @ v
+        w = np.zeros(v.shape)
+        for k, LG in self.blocks:
+            m = LG.shape[0]
+            w[k:k+m] = dtrmm(1.0, LG, v[k:k+m], side=0, lower=1, trans_a=1)
+        return w
 
 
 class Petite:
@@ -89,15 +158,16 @@ class Petite:
         return ch, dev
 
     def metric_deviation(self, L, g):
-        """asymmetry of a two-index density g in the Cholesky basis: L g L^T,
+        """asymmetry of a two-index density g in the basis Q of the metric L:
+        L g L^T,
         the density in the basis of the integrals (P|..), is applied to a
         probe vector and to its images (relative; no equation with the
         metric is solved, so that its condition number does not enter)"""
-        naux = L.shape[0]
-        v = np.random.default_rng(1).standard_normal(naux)
+        L = Metric.of(L)
+        v = np.random.default_rng(1).standard_normal(L.n)
         ops = self.sub.ops
         img, sgn = self.aux[0][:, ops] - 1, self.aux[1][:, ops]
-        Av = L @ (g @ (L.T @ (sgn*v[img])))
+        Av = L.apply(g @ L.apply_t(sgn*v[img]))
         big = np.abs(Av).max()
         return float(np.abs(Av - sgn*Av[img, 0]).max()/big) if big > 0.0 else 0.0
 
@@ -128,19 +198,10 @@ class Petite:
         return out, dev
 
 
-def rotate_right(A, L):
-    """A(..., naux) F-ordered -> A L^-1 over the last index (L lower
-    triangular, F-ordered), one triangular solve without transposes"""
-    shape = A.shape
-    n = int(np.prod(shape[:-1]))
-    B = np.asfortranarray(A, dtype=float).reshape(n, shape[-1], order='F')
-    X = dtrsm(1.0, L, B, side=1, lower=1, trans_a=0)
-    return X.reshape(shape, order='F')
-
-
 def df_grad_factorised(mol, auxmol, L, C_H, C_P, entries, vec_of=None, nvec=None, stats=None,
                        petite=None):
     """
+    L: the metric (Metric, or its triangular Cholesky factor).
     entries: list of dicts with the keys g and Ghh (unless pp_only), Fhp,
     Yf, Xt; `hh_only` marks an entry with the hole-hole family alone (Ghh,
     g), `pp_only` one without the first family. vec_of[e]: the output
@@ -159,7 +220,7 @@ def df_grad_factorised(mol, auxmol, L, C_H, C_P, entries, vec_of=None, nvec=None
         vec_of = list(range(nent))
     if nvec is None:
         nvec = max(vec_of) + 1
-    Lf_ = np.asfortranarray(L, dtype=float)
+    L = Metric.of(L)
     CH = np.asfortranarray(C_H, dtype=float)
     CP = np.asfortranarray(C_P, dtype=float)
 
@@ -207,8 +268,7 @@ def df_grad_factorised(mol, auxmol, L, C_H, C_P, entries, vec_of=None, nvec=None
 
     # two-index densities gamma + gamma^T, gamma = L^-T g L^-1
     for e, st in enumerate(entries):
-        Y = dtrsm(1.0, Lf_, np.asfortranarray(st['g'], dtype=float), side=1, lower=1, trans_a=0)
-        Y = dtrsm(1.0, Lf_, Y, side=0, lower=1, trans_a=1, overwrite_b=1)
+        Y = L.gamma(st['g'])
         gpq[:, :, vec_of[e]] += Y + Y.T
     # occupied form of the hole-hole vectors
     i1 = 0
@@ -216,7 +276,7 @@ def df_grad_factorised(mol, auxmol, L, C_H, C_P, entries, vec_of=None, nvec=None
         if vform[v] != 1:
             continue
         for e in ents_of[v]:
-            G = rotate_right(entries[e]['Ghh'], Lf_)
+            G = L.rotate_right(entries[e]['Ghh'])
             if petite is not None:
                 petite.sub.project_fitted(G, petite.aux, petite.chH, petite.chH)
             for p0, p1 in ranges:
@@ -226,8 +286,8 @@ def df_grad_factorised(mol, auxmol, L, C_H, C_P, entries, vec_of=None, nvec=None
     for (e, f, k) in cols:
         st = entries[e]
         if f == 1:
-            G = rotate_right(st['Ghh'], Lf_)
-            F = rotate_right(st['Fhp'], Lf_)
+            G = L.rotate_right(st['Ghh'])
+            F = L.rotate_right(st['Fhp'])
             if petite is not None:
                 petite.sub.project_fitted(G, petite.aux, petite.chH, petite.chH)
                 petite.sub.project_fitted(F, petite.aux, petite.chH, petite.chP)
@@ -240,7 +300,7 @@ def df_grad_factorised(mol, auxmol, L, C_H, C_P, entries, vec_of=None, nvec=None
             del G, F, FPt, T
             Rfac[:, k:k+nocca] = CH
         else:
-            Y = rotate_right(st['Yf'], Lf_)
+            Y = L.rotate_right(st['Yf'])
             if petite is not None:
                 # column j of Yf^P transforms as column j of its partner Xt
                 petite.sub.project_fitted(Y, petite.aux, petite.chP, petite.column_characters(st['Xt'])[0])

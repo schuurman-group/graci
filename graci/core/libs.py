@@ -225,6 +225,11 @@ mrsf_registry = {
     # in-memory ingestion of the packed DF tensor (precision, file name, storage,
     # budget, stamp, naux, npair, tensor as the F-contiguous (npair, naux) view)
     'mrsf_int_load_mem'   : ['string','string','string','double','string','int32','int32','dptr'],
+    # MO tensor in symmetry blocks (ao2mo.BlockedTensor): file name, budget, stamp,
+    # nmo, irreps, irrep of every MO, per irrep MOs / pairs / aux functions, offsets, data
+    'mrsf_int_load_blocks'  : ['string','double','string','int32','int32'] + ['iptr']*5 + ['dptr'],
+    'mrsf_int_reuse_blocks' : ['string','double','string','int32'],
+    'mrsf_int_blocked'      : ['int32'],
     'mrsf_set_extended'   : ['logical'],
     'mrsf_set_frozen_core'  : ['int32'],
     'mrsf_set_exchange' : ['int32'],
@@ -282,6 +287,7 @@ mrsf_registry = {
     'mrsf_xc_cs_from_g'   : ['double'],
     'mrsf_grad_kg'        : ['int32','dptr'],
     'mrsf_grad_fam_outer' : ['int32']*8 + ['dptr']*3,
+    'mrsf_metric_rotate'  : ['int32','int32','iptr','dptr','iptr'] + ['dptr']*3,
     'mrsf_xc_add_block'   : ['int32','dptr'],
     'mrsf_xc_free'        : [],
     'mrsf_xc_begin'       : ['int32','int32','dptr','dptr','int32'],
@@ -298,6 +304,7 @@ mrsf_registry = {
     'mrsf_xc_gprobe_set'  : ['int32','int32','dptr','dptr','int32','dptr','logical'],
     'mrsf_xc_gprobe_get'  : ['dptr'],
     'mrsf_zvec_setup'     : ['int32','int32','dptr','dptr','dptr'],
+    'mrsf_zvec_set_mask'  : ['int32','iptr'],
     'mrsf_zvec_free'      : [],
     'mrsf_zvec_factors'   : ['int32','dptr','dptr'],
     'mrsf_zvec_hessian'   : ['int32','double','dptr','dptr','logical','dptr'],
@@ -318,6 +325,9 @@ mrsf_intent = {
     'mrsf_initialise'     : ['in']*14,
     'mrsf_int_initialise' : ['in']*6,
     'mrsf_int_load_mem'   : ['in']*8,
+    'mrsf_int_load_blocks'  : ['in']*11,
+    'mrsf_int_reuse_blocks' : ['in']*3 + ['out'],
+    'mrsf_int_blocked'      : ['out'],
     'mrsf_set_extended'   : ['in'],
     'mrsf_set_frozen_core'  : ['in'],
     'mrsf_set_exchange' : ['in'],
@@ -364,6 +374,7 @@ mrsf_intent = {
     'mrsf_xc_cs_from_g'   : ['in'],
     'mrsf_grad_kg'        : ['in','out'],
     'mrsf_grad_fam_outer' : ['in']*10 + ['out'],
+    'mrsf_metric_rotate'  : ['in']*7 + ['out'],
     'mrsf_xc_add_block'   : ['in']*2,
     'mrsf_xc_free'        : [],
     'mrsf_xc_begin'       : ['in']*5,
@@ -380,6 +391,7 @@ mrsf_intent = {
     'mrsf_xc_gprobe_set'  : ['in']*7,
     'mrsf_xc_gprobe_get'  : ['out'],
     'mrsf_zvec_setup'     : ['in']*4 + ['out'],
+    'mrsf_zvec_set_mask'  : ['in']*2,
     'mrsf_zvec_free'      : [],
     'mrsf_zvec_factors'   : ['in']*2 + ['out'],
     'mrsf_zvec_hessian'   : ['in']*5 + ['out'],
@@ -410,8 +422,12 @@ scf_registry = {
     # natm, natm (AO + aux), nbas (AO + aux), nenv, atm, bas, env, AO
     # shells, naux, metric (P|Q), statistics (8), ierr
     'scf_df_build'      : ['int32']*6 + ['dptr','int32','int32','dptr','dptr','int32'],
-    # irrep, get (1/0), pairs, aux functions, blocks (pairs, aux), ierr
+    # irrep, get (0 sizes, 1 blocks, 2 factor of the metric), pairs, aux
+    # functions, blocks (pairs, aux), ierr
     'scf_df_get'        : ['int32']*4 + ['dptr','int32'],
+    # nao, nmo, C, fill (1/0), irreps of the orbitals, orbitals, pairs and
+    # aux functions per irrep, offsets (8,8,8), blocks, ierr
+    'scf_df_mo'         : ['int32','int32','dptr','int32'] + ['iptr']*5 + ['dptr','int32'],
     # natm, natm (AO + aux), nbas (AO + aux), nenv, atm, bas, env, AO
     # shells, naux, Cholesky factor of (P|Q), nuclear charges, Fa, Fb,
     # ngrid, atoms of the grid points, opts, grad (3,natm), parts
@@ -454,6 +470,7 @@ scf_registry = {
     'scf_sym_stats'     : ['dptr'],
     'scf_petite_stats'  : ['dptr'],
     'scf_reset_timings' : [],
+    'scf_free_session'  : [],
     'scf_free'          : []
 }
 
@@ -464,6 +481,7 @@ scf_intent = {
     'scf_run'           : ['in']*7 + ['out']*9,
     'scf_df_build'      : ['in']*10 + ['out']*2,
     'scf_df_get'        : ['in']*2 + ['out']*4,
+    'scf_df_mo'         : ['in']*4 + ['out']*7,
     'scf_gradient'      : ['in']*16 + ['out']*5,
     'scf_dfgrad_fam'    : ['in']*24 + ['out']*4,
     'scf_onegrad'       : ['in']*12 + ['out']*5,
@@ -476,6 +494,7 @@ scf_intent = {
     'scf_sym_stats'     : ['out'],
     'scf_petite_stats'  : ['out'],
     'scf_reset_timings' : [],
+    'scf_free_session'  : [],
     'scf_free'          : []
 }
 

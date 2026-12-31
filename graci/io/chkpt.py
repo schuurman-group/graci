@@ -304,9 +304,11 @@ def write_dataset(chkpt_handle, dset_name, dset):
     if dset_name in chkpt_handle:
         del chkpt_handle[dset_name]
 
+    # gzip level 4: levels above it take several times longer for floating
+    # point data and do not make the file smaller
     try:
         chkpt_handle.create_dataset(dset_name, data=dset, 
-               dtype=dset.dtype, compression="gzip", compression_opts=9)
+               dtype=dset.dtype, compression="gzip", compression_opts=4)
 
     # if non-native HDf5 type, DIE
     except TypeError:

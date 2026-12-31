@@ -69,13 +69,15 @@ class Mrsftddft(cimethod.Cimethod):
         self.spc            = None
         # amplitude threshold for printing
         self.conf_thresh    = 0.05
-        # integral precision
+        # integral precision (integrals in symmetry blocks, i.e. with
+        # the native SCF and a point group, are always double precision)
         self.precision      = 'double'
         # memory budget (GB) for the sigma-vector work arrays, the AO values
         # cached on the XC grid and the auxiliary blocks of the gradient
         # derivative-integral contraction
         self.mem_budget     = 2.0
         # storage of the virtual-virtual DF block: 'paired' or 'full'
+        # (no effect on integrals in symmetry blocks)
         self.vv_storage     = 'paired'
         # MO energy cutoff: all MOs are kept by default
         self.mo_cutoff      = 1.e6
