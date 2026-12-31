@@ -239,6 +239,20 @@ class Symmetry:
         return (buf.transpose(2, 1, 0) @ self.axes).reshape(v.shape)
 
     #
+    def project_tensor(self, H):
+        """
+        Totally symmetric part of a matrix over the Cartesian displacements
+        of the atoms, H[3 natm, 3 natm] (Hessians): the sum over the irreps
+        of its blocks between displacements of one irrep.
+        """
+        n = 3*self.natm
+        out = np.zeros((n, n))
+        for g in range(self.nop):
+            A = self.project_vectors(np.asarray(H, dtype=float).reshape(n, self.natm, 3), irrep=g)
+            out += self.project_vectors(A.reshape(n, n).T.reshape(n, self.natm, 3), irrep=g).reshape(n, n).T
+        return out
+
+    #
     def symmetrise_coords(self, X):
         """
         Coordinates X[natm, 3] (frame of the molecule, symmetric within

@@ -1,0 +1,52 @@
+# Analytic nuclear Hessian (second derivatives of the energy) of the SCF
+# ground state of water (PBE0/def2-SVP) with the native SCF backend (the
+# default).
+#
+# $scf hessian = true computes the Hessian after the SCF has converged, for
+# RHF/ROHF and RKS/ROKS with LDA, GGA and global hybrid functionals, with
+# density fitting and without effective core potentials. It is printed in
+# Hartree/Bohr^2 (lower triangle), stored with the section in the
+# checkpoint file and can be written to the file hess/<label>_scf with
+#   gextract h2o_scf_hessian.chkpt.h5 -hess <label of the $scf section>
+# as a square matrix, coordinates in the order x1 y1 z1 x2 ... It refers to
+# the geometry as printed (with symmetry: in the standard orientation).
+#
+# The Hessian is the exact second derivative of the energy that the SCF
+# reports: the auxiliary basis moves with the atoms and, with
+# grid_response = true (the default), so do the quadrature points and
+# their weights. grid_response = false gives the Hessian for a fixed grid.
+#
+# hess_tol (default 1.e-4) is the threshold of the linear equations for the
+# first-order orbitals: the largest norm of the residual of a displacement.
+# The error of the Hessian is quadratic in it (below 1e-7 with the
+# default). With hessian = true the default orbital-gradient threshold of
+# the SCF is 1e-6, as with gradient = true; set conv_tol_grad to change it.
+#
+# The output reports negative eigenvalues of the orbital Hessian: the SCF
+# solution is then a saddle point in the space of the orbitals, and a
+# solution of lower energy exists.
+#
+# With point-group symmetry (use_sym = True, or sym_grp) all steps use it
+# (integrals, grid points, blocks of irreps for functions, orbitals and
+# displacements); the keywords grid_symmetry, grad_symmetry and jk_symmetry
+# switch off their part, as for the gradient.
+#
+# $geomopt does not compute the Hessian: optimise the geometry first, then
+# run hessian = true at the optimised geometry.
+
+$molecule section
+ O   0.000000000   0.000000000   0.000000000
+ H   0.000000000   0.757000000   0.586000000
+ H   0.000000000  -0.757000000   0.586000000
+ basis   = def2-svp
+ use_sym = True
+$end
+
+$scf section
+ label    = pbe0
+ charge   = 0
+ mult     = 1
+ xc       = pbe0
+ gradient = true
+ hessian  = true
+$end

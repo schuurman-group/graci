@@ -434,3 +434,37 @@ def weight_response(grids, q, index=None):
                                   xyz, iatom, vol, d['nnb'], d['nb'], nq, q, grad, 0])
     grad = np.ascontiguousarray(grad.transpose(1, 0, 2))
     return grad[:, :, 0] if squeeze else grad
+
+
+def weight_response2(grids, q=None, index=None, first=False):
+    """
+    Second-order response of the partition weights, grid points moving with
+    their parent atoms:
+      w1[x, p] = dw_p/dx                    if first, else None
+      H[x, y]  = sum_p q[p] d2w_p/dxdy      if q is given, else None
+    with x = 3 G + direction. q and index as in weight_response (one
+    integrand). w1 is Fortran-ordered (3 natm, npts).
+    """
+    if not isinstance(grids, GraciGrids) or grids._resp is None:
+        raise RuntimeError('weight_response2: the grid must be a built GraciGrids')
+    d = grids._resp
+    n3 = 3*d['R'].shape[1]
+    if index is None:
+        xyz, iatom, vol = d['xyz'], d['iatom'], d['vol']
+    else:
+        xyz = np.asfortranarray(d['xyz'][:, index])
+        iatom = np.ascontiguousarray(d['iatom'][index])
+        vol = np.ascontiguousarray(d['vol'][index])
+    npts = iatom.size
+    mode = int(first) + 2*int(q is not None)
+    if mode == 0:
+        return None, None
+    qv = np.zeros(1) if q is None else np.ascontiguousarray(q, dtype=float)
+    if q is not None and qv.shape != (npts,):
+        raise ValueError('weight_response2: q must have one value per point')
+    w1 = np.zeros((n3, npts if first else 1), order='F')
+    hess = np.zeros((n3, n3), order='F')
+    _lib('grid_wderiv2', [n3//3, d['R'], d['Z'], d['codes']['adjust'], d['codes']['step'],
+                          d['codes']['mu'], d['codes']['cells'], d['codes']['weights'], npts,
+                          xyz, iatom, vol, d['nnb'], d['nb'], mode, qv, w1, hess, 0])
+    return (w1 if first else None), (hess if q is not None else None)

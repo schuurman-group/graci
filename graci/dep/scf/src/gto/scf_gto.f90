@@ -1,6 +1,6 @@
 !**********************************************************************
 ! scf_gto: Gaussian basis functions and their first (gto_eval) and
-! second (gto_eval2) derivatives on grid points, in PySCF/libcint
+! up to third (gto_eval2) derivatives on grid points, in PySCF/libcint
 ! conventions:
 !   - shell data copied from PySCF's _atm, _bas, _env (0-based pointers
 !     into env; the contraction coefficients in env already carry the
@@ -17,8 +17,9 @@
 ! spherical and Cartesian) through the NumPy reference gto_ref.py.
 ! The screening keeps a shell on a block of points when an upper bound
 ! of its values and gradients there exceeds scr_cut (more permissive
-! than PySCF's screen index at the same cutoff); with deriv = 2 the
-! bound includes the second derivatives (gradient passes).
+! than PySCF's screen index at the same cutoff); with deriv = 2 or 3
+! the bound includes the second (gradient passes) or second and third
+! derivatives (Hessian passes).
 !**********************************************************************
 module scf_gto
 
@@ -309,15 +310,20 @@ contains
   end subroutine gto_eval
 
 !######################################################################
-! gto_eval2: as gto_eval for deriv = 0, 1 or 2 (1, 4 or 10 components;
-! the second derivatives in the order xx, xy, xz, yy, yz, zz), for small
-! batches of points (work arrays on the stack). The angular transform is
-! applied once per shell to the monomials m = x^lx y^ly z^lz and their
-! derivatives; the contractions combine them with the radial factors
-! R = sum c e, R1 = sum -2a c e, R2 = sum 4a^2 c e:
+! gto_eval2: as gto_eval for deriv = 0, 1, 2 or 3 (1, 4, 10 or 20
+! components; the second derivatives in the order xx, xy, xz, yy, yz,
+! zz, the third ones xxx, xxy, xxz, xyy, xyz, xzz, yyy, yyz, yzz, zzz),
+! for small batches of points (work arrays on the stack). The angular
+! transform is applied once per shell to the monomials m = x^lx y^ly
+! z^lz and their derivatives; the contractions combine them with the
+! radial factors R = sum c e, R1 = sum -2a c e, R2 = sum 4a^2 c e,
+! R3 = sum -8a^3 c e:
 !   d_x chi  = (d_x m) R + m x R1
 !   d_xy chi = (d_xy m) R + ((d_x m) y + (d_y m) x) R1 + m x y R2
 !   d_xx chi = (d_xx m) R + 2 (d_x m) x R1 + m (R1 + x^2 R2)
+!   d_ijk chi = (d_ijk m) R + sum_perm (d_ij m) d_k R + sum_perm (d_i m) d_jk R
+!               + m d_ijk R,   d_k R = x_k R1, d_jk R = delta_jk R1 + x_j x_k R2,
+!               d_ijk R = (delta_ij x_k + delta_ik x_j + delta_jk x_i) R2 + x_i x_j x_k R3
 !######################################################################
   subroutine gto_eval2(np, x, y, z, nsh, shl, deriv, ld, ncol, ao)
 
@@ -326,21 +332,29 @@ contains
     real(dp), intent(out)   :: ao(ld,ncol,*)
 
     ! derivative orders of the monomial per component
-    integer(is), parameter :: ox(10) = [0, 1, 0, 0, 2, 1, 1, 0, 0, 0]
-    integer(is), parameter :: oy(10) = [0, 0, 1, 0, 0, 1, 0, 2, 1, 0]
-    integer(is), parameter :: oz(10) = [0, 0, 0, 1, 0, 0, 1, 0, 1, 2]
+    integer(is), parameter :: ox(20) = [0, 1, 0, 0, 2, 1, 1, 0, 0, 0, 3, 2, 2, 1, 1, 1, 0, 0, 0, 0]
+    integer(is), parameter :: oy(20) = [0, 0, 1, 0, 0, 1, 0, 2, 1, 0, 0, 1, 0, 2, 1, 0, 3, 2, 1, 0]
+    integer(is), parameter :: oz(20) = [0, 0, 0, 1, 0, 0, 1, 0, 1, 2, 0, 0, 1, 0, 1, 2, 0, 1, 2, 3]
+    ! directions of the third derivatives; component of d_i d_j
+    integer(is), parameter :: d3(3,10) = reshape([1,1,1, 1,1,2, 1,1,3, 1,2,2, 1,2,3, 1,3,3, 2,2,2, 2,2,3, &
+         2,3,3, 3,3,3], [3, 10])
+    integer(is), parameter :: hid(3,3) = reshape([5, 6, 7, 6, 8, 9, 7, 9, 10], [3, 3])
 
     real(dp) :: dx(np), dy(np), dz(np), r2(np), e(np), m1(np)
     real(dp) :: rad(np,ncmax_b), rad1(np,ncmax_b), rad2(np,ncmax_b)
-    real(dp) :: xp(np,0:lmax_b,0:2), yp(np,0:lmax_b,0:2), zp(np,0:lmax_b,0:2)
-    real(dp) :: tm(np,(lmax_b+1)*(lmax_b+2)/2,10)
+    real(dp) :: xp(np,0:lmax_b,0:3), yp(np,0:lmax_b,0:3), zp(np,0:lmax_b,0:3)
+    real(dp) :: tm(np,(lmax_b+1)*(lmax_b+2)/2,10+10*(min(deriv,3)/3))
+    real(dp) :: rad3(np,1+(ncmax_b-1)*(min(deriv,3)/3))   ! deriv = 3 only
+    real(dp) :: dr1(np,2:4), dr2(np,5:10), dr3(np), r3
     real(dp) :: xr(np), yr(np), zr(np), sxx(np), syy(np), szz(np), sxy(np), sxz(np), syz(np)
     integer(is) :: s, ish, l, npr, nct, nc, nf, col, p, k, g, ic, lx, ly, lz, m, t, ncomp, mm, off, cb
+    integer(is) :: i, j, h, ij, ih, jh
     real(dp)    :: a, c, f
 
     ncomp = 1
     if (deriv == 1) ncomp = 4
-    if (deriv >= 2) ncomp = 10
+    if (deriv == 2) ncomp = 10
+    if (deriv >= 3) ncomp = 20
 
     col = 0
     do s = 1, nsh
@@ -360,6 +374,7 @@ contains
        rad(:,1:nct) = 0.0_dp
        if (deriv > 0) rad1(:,1:nct) = 0.0_dp
        if (deriv > 1) rad2(:,1:nct) = 0.0_dp
+       if (deriv > 2) rad3(:,1:nct) = 0.0_dp
        do p = 1, npr
           a = env_b(sh_pe(ish)+p)
           do g = 1, np
@@ -382,9 +397,15 @@ contains
                    rad2(g,k) = rad2(g,k) + f*e(g)
                 enddo
              endif
+             if (deriv > 2) then
+                f = -8.0_dp*a*a*a*c
+                do g = 1, np
+                   rad3(g,k) = rad3(g,k) + f*e(g)
+                enddo
+             endif
           enddo
        enddo
-       ! powers and their first and second derivatives
+       ! powers and their derivatives
        do g = 1, np
           xp(g,0,0) = 1.0_dp
           yp(g,0,0) = 1.0_dp
@@ -414,6 +435,16 @@ contains
                 xp(g,m,2) = f*xp(g,m-2,0)
                 yp(g,m,2) = f*yp(g,m-2,0)
                 zp(g,m,2) = f*zp(g,m-2,0)
+             enddo
+          enddo
+       endif
+       if (deriv > 2) then
+          do m = 3, l
+             f = real(m*(m-1)*(m-2),dp)
+             do g = 1, np
+                xp(g,m,3) = f*xp(g,m-3,0)
+                yp(g,m,3) = f*yp(g,m-3,0)
+                zp(g,m,3) = f*zp(g,m-3,0)
              enddo
           enddo
        endif
@@ -494,9 +525,47 @@ contains
                 enddo
              endif
           enddo
+          if (deriv > 2) then
+             do g = 1, np
+                dr1(g,2) = xr(g); dr1(g,3) = yr(g); dr1(g,4) = zr(g)
+                dr2(g,5) = sxx(g); dr2(g,6) = sxy(g); dr2(g,7) = sxz(g)
+                dr2(g,8) = syy(g); dr2(g,9) = syz(g); dr2(g,10) = szz(g)
+             enddo
+             do t = 1, 10
+                i = d3(1,t); j = d3(2,t); h = d3(3,t)
+                ij = hid(i,j); ih = hid(i,h); jh = hid(j,h)
+                call third_radial(np, i, j, h, dx, dy, dz, rad2(1,k), rad3(1,k), dr3)
+                do mm = 1, nf
+                   do g = 1, np
+                      r3 = tm(g,mm,ij)*dr1(g,1+h) + tm(g,mm,ih)*dr1(g,1+j) + tm(g,mm,jh)*dr1(g,1+i)
+                      r3 = r3 + tm(g,mm,1+i)*dr2(g,jh) + tm(g,mm,1+j)*dr2(g,ih) + tm(g,mm,1+h)*dr2(g,ij)
+                      ao(g,cb+mm,10+t) = tm(g,mm,10+t)*rad(g,k) + r3 + tm(g,mm,1)*dr3(g)
+                   enddo
+                enddo
+             enddo
+          endif
        enddo
        col = col + nct*nf
     enddo
+
+  contains
+
+    ! d_i d_j d_h of a radial function
+    pure subroutine third_radial(n, i1, j1, h1, x1, y1, z1, f2, f3, out)
+      integer(is), intent(in) :: n, i1, j1, h1
+      real(dp), intent(in)    :: x1(n), y1(n), z1(n), f2(n), f3(n)
+      real(dp), intent(out)   :: out(n)
+      real(dp) :: v(3), del
+      integer(is) :: q
+      do q = 1, n
+         v(1) = x1(q); v(2) = y1(q); v(3) = z1(q)
+         del = 0.0_dp
+         if (i1 == j1) del = del + v(h1)
+         if (i1 == h1) del = del + v(j1)
+         if (j1 == h1) del = del + v(i1)
+         out(q) = del*f2(q) + v(i1)*v(j1)*v(h1)*f3(q)
+      enddo
+    end subroutine third_radial
 
   end subroutine gto_eval2
 
@@ -506,7 +575,10 @@ contains
 ! 2 a_p h_{l+1}], h_k = max_{r >= rmin} r^k exp(-a_p r^2), rmin = the
 ! smallest distance of the points from the shell centre; deriv = 2 adds
 ! the bound of the second derivatives,
-!   l(l-1) h_{l-2} + (4 a_p l + 2 a_p) h_l + 4 a_p^2 h_{l+2}
+!   l(l-1) h_{l-2} + (4 a_p l + 2 a_p) h_l + 4 a_p^2 h_{l+2},
+! deriv = 3 also that of the third derivatives,
+!   l(l-1)(l-2) h_{l-3} + 6 a_p l(l-1) h_{l-1} + 3 l (4 a_p^2 h_{l+1} +
+!   2 a_p h_{l-1}) + 8 a_p^3 h_{l+3} + 12 a_p^2 h_{l+1}
 !######################################################################
   subroutine gto_screen(np, x, y, z, keep, deriv)
 
@@ -517,10 +589,14 @@ contains
 
     integer(is) :: ish, g, p, k, l, npr, nct
     real(dp)    :: rmin2, rmin, d2, a, cm, b
-    logical     :: second
+    logical     :: second, third
 
     second = .false.
-    if (present(deriv)) second = deriv >= 2
+    third = .false.
+    if (present(deriv)) then
+       second = deriv >= 2
+       third = deriv >= 3
+    endif
 
     do ish = 1, nbas_b
        rmin2 = huge(1.0_dp)
@@ -544,6 +620,11 @@ contains
           if (second) then
              b = b + cm*((4.0_dp*a*real(l,dp) + 2.0_dp*a)*hmax(l, a, rmin) + 4.0_dp*a*a*hmax(l+2, a, rmin))
              if (l > 1) b = b + cm*real(l*(l-1),dp)*hmax(l-2, a, rmin)
+          endif
+          if (third) then
+             b = b + cm*(8.0_dp*a**3*hmax(l+3, a, rmin) + 12.0_dp*a*a*real(l+1,dp)*hmax(l+1, a, rmin))
+             if (l > 0) b = b + cm*6.0_dp*a*real(l*l,dp)*hmax(l-1, a, rmin)
+             if (l > 2) b = b + cm*real(l*(l-1)*(l-2),dp)*hmax(l-3, a, rmin)
           endif
        enddo
        keep(ish) = b*sh_tmax(ish) > scr_cut

@@ -17,6 +17,9 @@
 !                     norm of given orbitals (tests)
 !   scf_gto_eval      AO values of all shells (tests)
 !   scf_gradient      nuclear gradient of the state of the last scf_run
+!   scf_hessian       nuclear Hessian of the state of the last scf_run
+!   scf_first_order   first-order Fock matrices of given first-order
+!                     orbitals (tests)
 !   scf_dfgrad_fam    two-electron DF gradient terms of given three-index
 !                     densities (stateless; MRSF-TDDFT)
 !   scf_dfgrad_sym    the same over the symmetry-unique atom triples
@@ -45,6 +48,13 @@ module scf_interface
   use scf_grad_df
   use scf_grad_1e
   use scf_grad_xc
+  use scf_hess_1e
+  use scf_hess_df
+  use scf_resp_blocks
+  use scf_response
+  use scf_resp_xc
+  use scf_cphf
+  use scf_hess
   !$ use omp_lib
 
   implicit none
@@ -496,8 +506,8 @@ contains
 !######################################################################
 ! scf_gto_eval: values (deriv 0) or values and gradients (deriv 1) of all
 ! AOs at the points xyz(3,np): ao(np, nao, 1+3*deriv); deriv = 10, 11,
-! 12: the gradient-pass routine gto_eval2 with deriv - 10 (1, 4 or 10
-! components)
+! 12, 13: the gradient-pass routine gto_eval2 with deriv - 10 (1, 4, 10
+! or 20 components)
 !######################################################################
   subroutine scf_gto_eval(np, xyz, deriv, ao, ierr) bind(c, name='scf_gto_eval')
 
@@ -586,10 +596,10 @@ contains
     real(dp), intent(out)    :: grad(3,natm), parts(3,natm,8), qxc(*), tg(16)
     integer(is), intent(out) :: ierr
 
-    real(dp), allocatable    :: gam(:,:,:), cvec(:), gpq(:,:), D(:,:), W(:,:), Wk(:,:)
-    integer(is), allocatable :: aimg(:,:), chx(:,:)
-    integer(is) :: nao, ka, kb, vform(1), kptr(2), ie, nt, i, npl
-    real(dp)    :: e2(2), dj, perr, st(10), sc(1), exc, tx(4), t0, tstart, dum(1), tol, dev
+    real(dp), allocatable    :: gam(:,:,:), cvec(:), gpq(:,:), D(:,:), W(:,:)
+    integer(is), allocatable :: aimg(:,:)
+    integer(is) :: nao, ka, kb, vform(1), kptr(2), nt, i, npl
+    real(dp)    :: st(10), sc(1), exc, tx(4), t0, tstart, dum(1), tol
 
     tstart = wall_time()
     grad = 0.0_dp
@@ -615,12 +625,6 @@ contains
        ierr = 12
        return
     endif
-    call cint_set(natm, natm_c, nbas_c, nenv_c, atm_c, bas_c, env_c, nbas_ao, cart_b, nao, naux, ie)
-    if (ie /= 0) then
-       ierr = 12
-       call cint_free()
-       return
-    endif
     tile_bytes = 5.0e5_dp
     if (opts(2) > 0.0_dp) tile_bytes = opts(2)
     tol = 1.0e-8_dp
@@ -630,74 +634,11 @@ contains
     nt = 1
     !$ nt = omp_get_max_threads()
 
-    ! the factor of the aux metric against the DF tensor (the tensor in
-    ! the SO basis has its own factors, Lc is not used)
-    perr = 0.0_dp
-    if (.not. dfs_ready) call df_probe(naux, Lc, perr)
-    tg(16) = perr
-    if (perr > 1.0e-7_dp) then
-       ierr = 13
-       call cint_free()
-       return
-    endif
-
-    ! occupied form, densities; energies against the last Fock build
+    ! libcint arrays, densities of the state, petite list
     t0 = wall_time()
-    call grad_df_prepare(nao, naux, Lc, cx_f, gam, cvec, gpq, e2, dj)
-    if (cx_f /= 0.0_dp) then
-       dev = abs(e2(1) + e2(2) - ecomp(3) - ecomp(4)) + dj
-    else
-       dev = abs(e2(1) - ecomp(3))
-    endif
-    tg(15) = dev
-    if (dev > tol) then
-       ierr = 14
-       call cint_free()
-       return
-    endif
-    allocate(D(nao,nao), W(nao,nao))
-    call grad_dw(nao, Fa, Fb, D, W)
-
-    ! petite list: the operations of the point group if the occupied
-    ! orbitals are pure and the densities totally symmetric, else the
-    ! identity alone (full lists)
-    npl = 1
-    if (opts(4) > 0.5_dp) then
-       pl_stat(8) = 1.0_dp
-       if (sym_code > 0 .and. sym_nop > 1 .and. sym_nfn == nao .and. sym_natm == natm &
-            .and. sym_naux == naux) then
-          allocate(Wk(nao,nao), chx(ka,sym_nop))
-          pl_stat(4) = sym_asymmetry(nao, D, Wk)
-          pl_stat(5) = sym_asymmetry(nao, W, Wk)
-          deallocate(Wk)
-          call sym_characters(nao, ka, Xy, chx, pl_stat(9))
-          if (pl_stat(4) <= pl_tol .and. pl_stat(5) <= pl_tol*max(1.0_dp, maxval(abs(W))) &
-               .and. pl_stat(9) <= pl_tol) then
-             npl = sym_nop
-             ! fitted density at the aux functions of the petite list
-             ! (symmetric already if it was fitted in the SO basis)
-             if (dfs_ready) then
-                continue
-             else if (cx_f /= 0.0_dp) then
-                call sym_fitted(ka, chx, naux, gam)
-             else
-                chx = 1
-                call sym_fitted(1_is, chx, naux, cvec)
-             endif
-          else
-             pl_stat(6) = 1.0_dp
-          endif
-          deallocate(chx)
-       endif
-    endif
-    allocate(aimg(natm,npl))
-    if (npl > 1) then
-       aimg = sym_aimg
-    else
-       do i = 1, natm
-          aimg(i,1) = i
-       enddo
-    endif
+    call state_setup(natm, natm_c, nbas_c, nenv_c, atm_c, bas_c, env_c, nbas_ao, naux, Lc, Fa, Fb, &
+         opts(4) > 0.5_dp, tol, gam, cvec, gpq, D, W, npl, aimg, tg(16), tg(15), ierr)
+    if (ierr /= 0) return
     tg(1) = wall_time() - t0
 
     ! 3-centre term
@@ -755,6 +696,384 @@ contains
     tg(14) = wall_time() - tstart
 
   end subroutine scf_gradient
+
+!######################################################################
+! state_setup: what the derivatives of the SCF state of the last
+! scf_run start from (scf_gradient, scf_hessian; arguments as there):
+! the libcint arrays (cint_set), the occupied form gam, cvec, gpq of the
+! two-electron densities, D and W, and the images aimg(natm,npl) of the
+! atoms for the petite list. perr: deviation of Lc B from (mn|P); dev:
+! deviation of the two-electron energies from the Fock build.
+! petite: the petite list is asked for. It is used (npl > 1) if every
+! occupied orbital belongs to one irrep and D and W are totally
+! symmetric; the fitted density is then projected at the aux functions
+! that it reads. pl_stat describes it.
+! ierr 12, 13, 14 as scf_gradient (the libcint arrays are released)
+!######################################################################
+  subroutine state_setup(natm, natm_c, nbas_c, nenv_c, atm_c, bas_c, env_c, nbas_ao, naux, Lc, Fa, Fb, &
+       petite, tol, gam, cvec, gpq, D, W, npl, aimg, perr, dev, ierr)
+
+    integer(is), intent(in) :: natm, natm_c, nbas_c, nenv_c, nbas_ao, naux
+    integer(is), intent(in) :: atm_c(6,natm_c), bas_c(8,nbas_c)
+    real(dp), intent(in)    :: env_c(nenv_c), Lc(naux,naux), Fa(nao_f,nao_f), Fb(nao_f,nao_f), tol
+    logical, intent(in)     :: petite
+    real(dp), allocatable, intent(out)    :: gam(:,:,:), cvec(:), gpq(:,:), D(:,:), W(:,:)
+    integer(is), allocatable, intent(out) :: aimg(:,:)
+    integer(is), intent(out) :: npl, ierr
+    real(dp), intent(out)    :: perr, dev
+
+    real(dp), allocatable    :: Wk(:,:)
+    integer(is), allocatable :: chx(:,:)
+    integer(is) :: nao, ka, ie, i
+    real(dp)    :: e2(2), dj
+
+    ierr = 0
+    npl = 1
+    perr = 0.0_dp
+    dev = 0.0_dp
+    nao = nao_f
+    ka = ky_a
+    call cint_set(natm, natm_c, nbas_c, nenv_c, atm_c, bas_c, env_c, nbas_ao, cart_b, nao, naux, ie)
+    if (ie /= 0) then
+       ierr = 12
+       call cint_free()
+       return
+    endif
+
+    ! the factor of the aux metric against the DF tensor (the tensor in
+    ! the SO basis has its own factors, Lc is not used)
+    if (.not. dfs_ready) call df_probe(naux, Lc, perr)
+    if (perr > 1.0e-7_dp) then
+       ierr = 13
+       call cint_free()
+       return
+    endif
+
+    ! occupied form, densities; energies against the last Fock build
+    call grad_df_prepare(nao, naux, Lc, cx_f, gam, cvec, gpq, e2, dj)
+    if (cx_f /= 0.0_dp) then
+       dev = abs(e2(1) + e2(2) - ecomp(3) - ecomp(4)) + dj
+    else
+       dev = abs(e2(1) - ecomp(3))
+    endif
+    if (dev > tol) then
+       ierr = 14
+       call cint_free()
+       return
+    endif
+    allocate(D(nao,nao), W(nao,nao))
+    call grad_dw(nao, Fa, Fb, D, W)
+
+    ! petite list: the operations of the point group if the occupied
+    ! orbitals are pure and the densities totally symmetric, else the
+    ! identity alone (full lists)
+    if (petite) then
+       pl_stat(8) = 1.0_dp
+       if (sym_code > 0 .and. sym_nop > 1 .and. sym_nfn == nao .and. sym_natm == natm &
+            .and. sym_naux == naux) then
+          allocate(Wk(nao,nao), chx(ka,sym_nop))
+          pl_stat(4) = sym_asymmetry(nao, D, Wk)
+          pl_stat(5) = sym_asymmetry(nao, W, Wk)
+          deallocate(Wk)
+          call sym_characters(nao, ka, Xy, chx, pl_stat(9))
+          if (pl_stat(4) <= pl_tol .and. pl_stat(5) <= pl_tol*max(1.0_dp, maxval(abs(W))) &
+               .and. pl_stat(9) <= pl_tol) then
+             npl = sym_nop
+             ! fitted density at the aux functions of the petite list
+             ! (symmetric already if it was fitted in the SO basis)
+             if (dfs_ready) then
+                continue
+             else if (cx_f /= 0.0_dp) then
+                call sym_fitted(ka, chx, naux, gam)
+             else
+                chx = 1
+                call sym_fitted(1_is, chx, naux, cvec)
+             endif
+          else
+             pl_stat(6) = 1.0_dp
+          endif
+          deallocate(chx)
+       endif
+    endif
+    allocate(aimg(natm,npl))
+    if (npl > 1) then
+       aimg = sym_aimg
+    else
+       do i = 1, natm
+          aimg(i,1) = i
+       enddo
+    endif
+
+  end subroutine state_setup
+
+!######################################################################
+! scf_hessian: nuclear Hessian of the SCF state of the last scf_run; call
+! it before scf_free. Arguments as scf_gradient;
+!   opts: 1: petite list and symmetry blocks (1/0); 2: bytes of the
+!        three-index density tiles of a thread (0: default); 3: tolerance
+!        of the energy checks (0: 1e-8); 4: 1 returns b^x in x1 (tests);
+!        5: bytes of the work arrays of a thread in the pass over the
+!        first derivatives (0: default); 6: the grid moves with the
+!        atoms (1/0); 7: threshold of the linear equations, largest
+!        residual norm of a displacement (0: 1e-4); 8: their largest
+!        number of iterations (0: 30)
+!   ng, own as scf_gradient; w1(3 natm,ng): first derivatives of the
+!        weights (libgrid; opts(6) = 1), on a skeleton grid with the orbit
+!        sizes
+!   parts(3 natm,3 natm,16): 1 nuclear repulsion, 2 kinetic, 3 nuclear
+!        attraction, 4 overlap, 5 3-centre, 6 2-centre terms with second
+!        derivatives of the integrals; products of first-order
+!        quantities (scf_hess): 7 three-index integrals, 8 orbitals with
+!        first derivatives of the integrals and of the functions in the
+!        XC terms, 9 orbitals with orbitals; XC: 10 weights with
+!        densities, 11 second derivatives of the functional, 12
+!        products of first-order orbitals, 13 second-order functions,
+!        15 solution of the linear equations. The Hessian is the sum of
+!        the parts; part 14, the second derivatives of the weights, is
+!        added by the caller from qxc (libgrid).
+!   qxc(ng): energy density rho exc per grid point
+!   x1(nao,ka,3 natm): first-order occupied orbitals (in the order of
+!        the last Fock build, closed ones first), or b^x (opts(4) = 1)
+!   th: 1 preparation, 2 3-centre second derivatives, 3 libcint in it, 4
+!        density tiles, 5 contraction (3-5: averages over the threads),
+!        6 integral values, 7 tasks, 8 largest aux tile, 9 2-centre,
+!        10 one-electron; first derivatives: 11 3-centre, 12 libcint in
+!        it, 13 contraction, 14 integral values, 15 largest aux tile, 16
+!        one-electron, 17 2-centre, 18 blocks and L^-1, 19 b^x and T; 20
+!        orbital blocks of the tensor, 21 tensor (mn|kl) of the linear
+!        equations; 22 XC pass, 23 AO evaluation, 24 orbitals on the
+!        grid, 25 first-order densities, 26 second-order functions, 27
+!        XC part of b^x (23-27: averages over the threads); 28 deviation
+!        of the XC energy from the Fock build; linear equations: 29
+!        two-electron and Fock part of the products, 30 XC kernel, 31
+!        the rest; 32 total; 33-40 info of cphf_solve (converged,
+!        iterations, products, negative eigenvalues, smallest
+!        eigenvalue, largest residual, minimal-residual steps, largest
+!        subspace), 41-44 XC kernel: state, densities, kernel, potential
+!        (averages), 45 its matrix products in 1e9 flops, 46 estimate of
+!        the memory (GB), 47 free memory (GB)
+! ierr as scf_gradient; 17: the grid holds the symmetry-unique points only,
+! but the state has no symmetry blocks; 18: overlap matrix not positive
+! definite; 19: not enough memory (th(46), th(47))
+!######################################################################
+  subroutine scf_hessian(natm, natm_c, nbas_c, nenv_c, atm_c, bas_c, env_c, nbas_ao, naux, Lc, zc, Fa, Fb, &
+       ng, own, w1, opts, parts, qxc, x1, th, ierr) bind(c, name='scf_hessian')
+
+    integer(is), intent(in)  :: natm, natm_c, nbas_c, nenv_c, nbas_ao, naux, ng
+    integer(is), intent(in)  :: atm_c(6,natm_c), bas_c(8,nbas_c), own(*)
+    real(dp), intent(in), target :: Lc(naux,naux)
+    real(dp), intent(in)     :: env_c(nenv_c), zc(natm), Fa(nao_f,nao_f), Fb(nao_f,nao_f), opts(8), w1(3*natm,*)
+    real(dp), intent(out)    :: parts(3*natm,3*natm,16), qxc(*), x1(*), th(48)
+    integer(is), intent(out) :: ierr
+
+    real(dp), allocatable    :: gam(:,:,:), cvec(:), gpq(:,:), D(:,:), W(:,:), eps(:,:)
+    integer(is), allocatable :: aimg(:,:)
+    type(r2_t)  :: e2(8)
+    integer(is) :: nao, ka, npl, nsf, i, nt, maxit
+    real(dp)    :: t0, tstart, tol, tb, tb1, perr, dev, st(8), dum(1), exc, tx(5), th1(10), tolh
+
+    tstart = wall_time()
+    parts = 0.0_dp
+    th = 0.0_dp
+    ierr = 0
+    nao = nao_f
+    pl_stat = 0.0_dp
+    if (.not. op_set .or. .not. allocated(Xy) .or. ky_a < 1 .or. &
+         .not. (allocated(jq_last) .or. dfs_ready)) then
+       ierr = 11
+       return
+    endif
+    if (naux /= naux_d) then
+       ierr = 13
+       return
+    endif
+    if (natm /= natm_b .or. nbas_ao /= nbas_b) then
+       ierr = 12
+       return
+    endif
+    if (have_xc .and. ng /= ngrid) then
+       ierr = 15
+       return
+    endif
+    if (have_xc .and. gskel .and. .not. dfs_ready) then
+       ierr = 17
+       return
+    endif
+    ka = ky_a
+    ! memory: densities of the occupied orbitals, first-order (kl|P) of all
+    ! displacements (twice), first-order orbitals and Fock matrices, and
+    ! about 12 vectors per displacement for the linear equations
+    tol = 1.0_dp
+    if (cx_f /= 0.0_dp) tol = 0.5_dp*real(ka,dp)*real(ka+1,dp)
+    th(46) = 8.0e-9_dp*(2.0_dp*real(ka,dp)**2*real(naux,dp) + 6.0_dp*real(natm,dp)*real(naux,dp)*tol &
+         + 45.0_dp*real(natm,dp)*real(nao,dp)*real(ka,dp))
+    th(47) = 1.0e-9_dp*free_memory()
+    if (th(47) > 0.0_dp .and. th(46) > 0.95_dp*th(47)) then
+       ierr = 19
+       return
+    endif
+    tol = 1.0e-8_dp
+    if (opts(3) > 0.0_dp) tol = opts(3)
+    tb = 5.0e5_dp
+    if (opts(2) > 0.0_dp) tb = opts(2)
+    tb1 = 1.2e6_dp
+    if (opts(5) > 0.0_dp) tb1 = opts(5)
+
+    t0 = wall_time()
+    call state_setup(natm, natm_c, nbas_c, nenv_c, atm_c, bas_c, env_c, nbas_ao, naux, Lc, Fa, Fb, &
+         opts(1) > 0.5_dp, tol, gam, cvec, gpq, D, W, npl, aimg, perr, dev, ierr)
+    if (ierr /= 0) return
+    call cint_set_second(cart_b)
+    th(1) = wall_time() - t0
+
+    ! terms with second derivatives of the integrals
+    dum = 0.0_dp
+    if (cx_f /= 0.0_dp) then
+       call hess_3c(1_is, nao, naux, ka, Xy, gam, D, cvec, natm, npl, aimg, tb, parts(1,1,5), st)
+    else
+       call hess_3c(2_is, nao, naux, ka, Xy, dum, D, cvec, natm, npl, aimg, tb, parts(1,1,5), st)
+    endif
+    th(2) = st(8)
+    th(3:6) = st(1:4)
+    th(7) = st(5)
+    th(8) = st(7)
+    t0 = wall_time()
+    call hess_2c(naux, gpq, natm, parts(1,1,6))
+    th(9) = wall_time() - t0
+    t0 = wall_time()
+    call hess_1e(nao, D, W, natm, zc, parts(1,1,2), parts(1,1,3), parts(1,1,4), npl, aimg)
+    call hess_nuc(natm, zc, parts(1,1,1))
+    th(10) = wall_time() - t0
+    if (npl > 1) then
+       pl_stat(1) = real(npl,dp)
+       do i = 2, 5
+          call hess_project(natm, npl, sym_ops, aimg, parts(1,1,i))
+       enddo
+    endif
+
+    ! first-order quantities in blocks of irreps; the petite list needs
+    ! them (tensor in the SO basis)
+    t0 = wall_time()
+    call rb_set(nao, naux, Lc, ierr)
+    if (ierr /= 0) then
+       ierr = 11
+       call cint_free()
+       return
+    endif
+    th(20) = wall_time() - t0
+    nsf = 1
+    if (dfs_ready) nsf = npl
+    if (cx_f /= 0.0_dp) then
+       call hess_first(natm, cx_f, zc, Fa, Fb, gam, D, cvec, nsf, aimg, tb1, have_xc, own, opts(6) > 0.5_dp, w1, &
+            parts(1,1,7), parts(1,1,8), parts(1,1,9), parts(1,1,10), qxc, exc, tx, th1)
+    else
+       call hess_first(natm, cx_f, zc, Fa, Fb, dum, D, cvec, nsf, aimg, tb1, have_xc, own, opts(6) > 0.5_dp, w1, &
+            parts(1,1,7), parts(1,1,8), parts(1,1,9), parts(1,1,10), qxc, exc, tx, th1)
+    endif
+    th(11:19) = th1(1:9)
+    if (have_xc) then
+       th(22) = th1(10)
+       nt = 1
+       !$ nt = omp_get_max_threads()
+       th(23:27) = tx/real(nt,dp)
+       th(28) = abs(exc - ecomp(5))
+       if (th(28) > tol) ierr = 14
+       if (gskel) call hess_project(natm, sym_nop, sym_ops, sym_aimg, parts(1,1,13))
+    endif
+
+    ! linear equations: Fock matrices and exchange tensor
+    t0 = wall_time()
+    allocate(eps(ka,ka))
+    call rb_multipliers(nao, ka, Fa, Fb, eps)
+    call resp_set(cx_f, Fa, Fb, Sm, eps, 0.5_dp*free_memory())
+    th(21) = wall_time() - t0
+    deallocate(eps)
+    tolh = 1.0e-4_dp
+    if (opts(7) > 0.0_dp) tolh = opts(7)
+    maxit = 30
+    if (opts(8) > 0.5_dp) maxit = nint(opts(8))
+    rx_flops = 0.0_dp
+    t0 = wall_time()
+    call cphf_set(i)
+    if (i /= 0) ierr = 18
+    if (ierr == 0) then
+       call cphf_solve(hx_n, hx_b, tolh, maxit, hx_z, e2, th(33:40))
+       call hess_cartesian(natm, e2, parts(1,1,15))
+       th(29:30) = cp_time(1:2)
+       th(31) = wall_time() - t0 - cp_time(1) - cp_time(2)
+       nt = 1
+       !$ nt = omp_get_max_threads()
+       th(41:44) = cp_xc/real(nt,dp)
+       th(45) = 1.0e-9_dp*rx_flops
+       if (opts(4) > 0.5_dp) then
+          call hess_orbitals(natm, hx_b, x1)
+       else
+          call hess_first_orbitals()
+          call hess_orbitals(natm, hx_z, x1)
+       endif
+    endif
+    call cphf_free()
+    call resp_free()
+
+    call hess_free()
+    call rb_free()
+    if (allocated(gam)) deallocate(gam)
+    deallocate(cvec, gpq, D, W, aimg)
+    call cint_free()
+    th(32) = wall_time() - tstart
+
+  end subroutine scf_hessian
+
+!######################################################################
+! scf_first_order: first-order Fock matrices b(nao,ka,nvec) on the
+! occupied orbitals for first-order orbitals z(nao,ka,nvec), of the state
+! of the last scf_run (scf_cphf). ka: number of occupied orbitals, their
+! order is that of the last Fock build (returned in x0(nao,ka)). opts(1):
+! largest size in bytes of the kept tensor (mn|kl) (0: half of the free
+! memory); opts(2): with the XC kernel (1/0). th: 1 orbital blocks, 2
+! tensor, 3 products with it, 4 with the half-transformed tensor, 5
+! Coulomb, 6 Fock matrices, 7: 1 if the tensor was kept, 8 XC kernel
+! ierr 11, 13 as scf_gradient; 16: ka differs
+!######################################################################
+  subroutine scf_first_order(naux, Lc, Fa, Fb, ka, nvec, z, opts, x0, b, th, ierr) bind(c, name='scf_first_order')
+
+    integer(is), intent(in)      :: naux, ka, nvec
+    real(dp), intent(in), target :: Lc(naux,naux)
+    real(dp), intent(in)         :: Fa(nao_f,nao_f), Fb(nao_f,nao_f), z(nao_f,ka,nvec), opts(4)
+    real(dp), intent(out)        :: x0(nao_f,ka), b(nao_f,ka,nvec), th(8)
+    integer(is), intent(out)     :: ierr
+    real(dp), allocatable :: eps(:,:)
+    real(dp) :: t0, eb
+
+    th = 0.0_dp
+    ierr = 0
+    if (.not. op_set .or. .not. allocated(Xy) .or. ky_a < 1) then
+       ierr = 11
+    else if (naux /= naux_d) then
+       ierr = 13
+    else if (ka /= ky_a) then
+       ierr = 16
+    endif
+    if (ierr /= 0) return
+    t0 = wall_time()
+    call rb_set(nao_f, naux, Lc, ierr)
+    th(1) = wall_time() - t0
+    allocate(eps(ka,ka))
+    call rb_multipliers(nao_f, ka, Fa, Fb, eps)
+    eb = opts(1)
+    if (eb <= 0.0_dp) eb = 0.5_dp*free_memory()
+    call resp_set(cx_f, Fa, Fb, Sm, eps, eb)
+    x0 = Xy(:,1:ka)
+    cp_time = 0.0_dp
+    call cphf_ao(nvec, z, b, opts(2) > 0.5_dp .and. have_xc)
+    th(2:6) = rs_time
+    th(8) = cp_time(2)
+    if (rs_incore .and. cx_f /= 0.0_dp) th(7) = 1.0_dp
+    call resp_free()
+    call rb_free()
+    deallocate(eps)
+
+  end subroutine scf_first_order
 
 !######################################################################
 ! scf_dfgrad_fam: 3-centre and 2-centre DF gradient terms of nvec

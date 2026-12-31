@@ -45,6 +45,7 @@ module scf_sym
   integer(is)              :: sym_code = 0, sym_nfn = 0, sym_nop = 0
   integer(is), allocatable :: sym_fimg(:,:), sym_fsgn(:,:)
   integer(is)              :: sym_chi(8,8) = 0        ! (operation, irrep)
+  integer(is)              :: sym_ops(3,8) = 1        ! signs of x, y, z under the operations
   integer(is)              :: sym_prod(8,8) = 0       ! product of two irreps (all numbered from 1)
 
   ! symmetry-adapted functions of the AO basis: number per irrep, SO of
@@ -243,6 +244,7 @@ contains
     sym_nop = nop
     sym_natm = natm
     sym_chi = chi
+    sym_ops = ops
 
   end subroutine sym_set
 

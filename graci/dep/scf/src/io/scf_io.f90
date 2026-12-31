@@ -70,4 +70,30 @@ contains
 #endif
   end subroutine blas_restore
 
+!######################################################################
+! free_memory: memory in bytes that the system can give to new arrays
+! (MemAvailable of /proc/meminfo); 0 if it is not known
+!######################################################################
+  function free_memory() result(b)
+
+    real(dp)           :: b
+    character(len=80)  :: line
+    integer            :: u, ios
+    integer(ib)        :: kb
+
+    b = 0.0_dp
+    open(newunit=u, file='/proc/meminfo', status='old', action='read', iostat=ios)
+    if (ios /= 0) return
+    do
+       read(u,'(a)',iostat=ios) line
+       if (ios /= 0) exit
+       if (line(1:13) /= 'MemAvailable:') cycle
+       read(line(14:),*,iostat=ios) kb
+       if (ios == 0) b = 1024.0_dp*real(kb,dp)
+       exit
+    enddo
+    close(u)
+
+  end function free_memory
+
 end module scf_io

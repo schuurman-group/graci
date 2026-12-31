@@ -12,6 +12,11 @@
 ! (the 1/2 on the density weight goes with the V = T + T^T assembly).
 ! Evaluations with the shared, initialised functionals are made from
 ! several OpenMP threads, as PySCF's libxc interface does.
+!
+! Second derivatives (xc_second) are kept per point in the table fx(np,
+! xc_nfx()) and applied to first-order densities by xc_kernel: potential
+! variables u_s(1) = d(vrho_s), u_s(1+c) = d(2 vsigma_ss d_c rho_s +
+! vsigma_ab d_c rho_s'), without weights and without the factor 1/2.
 !**********************************************************************
 module scf_xc
 
@@ -56,6 +61,24 @@ module scf_xc
        integer(c_size_t), value :: np
        real(c_double)           :: rho(*), sigma(*), zk(*), vrho(*), vsigma(*)
      end subroutine xc_gga_exc_vxc
+     subroutine xc_lda_fxc(p, np, rho, v2rho2) bind(c, name='xc_lda_fxc')
+       import :: c_ptr, c_size_t, c_double
+       type(c_ptr), value       :: p
+       integer(c_size_t), value :: np
+       real(c_double)           :: rho(*), v2rho2(*)
+     end subroutine xc_lda_fxc
+     subroutine xc_gga_fxc(p, np, rho, sigma, v2rho2, v2rhosigma, v2sigma2) bind(c, name='xc_gga_fxc')
+       import :: c_ptr, c_size_t, c_double
+       type(c_ptr), value       :: p
+       integer(c_size_t), value :: np
+       real(c_double)           :: rho(*), sigma(*), v2rho2(*), v2rhosigma(*), v2sigma2(*)
+     end subroutine xc_gga_fxc
+     subroutine xc_gga_vxc(p, np, rho, sigma, vrho, vsigma) bind(c, name='xc_gga_vxc')
+       import :: c_ptr, c_size_t, c_double
+       type(c_ptr), value       :: p
+       integer(c_size_t), value :: np
+       real(c_double)           :: rho(*), sigma(*), vrho(*), vsigma(*)
+     end subroutine xc_gga_vxc
   end interface
 
 contains
@@ -238,5 +261,161 @@ contains
     deallocate(rho, sig, zk, vr, vs, zt, vrt, vst)
 
   end subroutine xc_eval_unpol
+
+!######################################################################
+! xc_nfx: columns of the table of second derivatives
+!   unpolarised: vsigma, v2rho2, v2rhosigma, v2sigma2
+!   polarised:   vsigma (aa, ab, bb), v2rho2 (aa, ab, bb), v2rhosigma
+!                (a aa, a ab, a bb, b aa, b ab, b bb), v2sigma2 (aa aa,
+!                aa ab, aa bb, ab ab, ab bb, bb bb)
+!   (LDA: the columns of v2rho2 only)
+!######################################################################
+  pure integer(is) function xc_nfx()
+    if (xc_nspin == 2) then
+       xc_nfx = 18
+       if (xc_fam == 1) xc_nfx = 3
+    else
+       xc_nfx = 4
+       if (xc_fam == 1) xc_nfx = 1
+    endif
+  end function xc_nfx
+
+!######################################################################
+! xc_second: table fx(np,xc_nfx()) for the densities ra, rb (np,4) (rb is
+! not referenced for the unpolarised functional, ra: total density)
+!######################################################################
+  subroutine xc_second(np, ra, rb, fx)
+
+    integer(is), intent(in) :: np
+    real(dp), intent(in)    :: ra(np,4), rb(np,4)
+    real(dp), intent(out)   :: fx(np,*)
+
+    real(dp)          :: rho(2*np), sig(3*np), vr(2*np), vs(3*np), t1(3*np), t2(6*np), t3(6*np)
+    integer(is)       :: i, g, n1, n2, n3, ncol
+    integer(c_size_t) :: n
+
+    n = int(np, c_size_t)
+    ncol = xc_nfx()
+    fx(:,1:ncol) = 0.0_dp
+    if (xc_nspin == 2) then
+       n1 = 3; n2 = 6; n3 = 6
+       do g = 1, np
+          rho(2*g-1) = ra(g,1)
+          rho(2*g)   = rb(g,1)
+       enddo
+       if (xc_fam == 2) then
+          do g = 1, np
+             sig(3*g-2) = ra(g,2)*ra(g,2) + ra(g,3)*ra(g,3) + ra(g,4)*ra(g,4)
+             sig(3*g-1) = ra(g,2)*rb(g,2) + ra(g,3)*rb(g,3) + ra(g,4)*rb(g,4)
+             sig(3*g)   = rb(g,2)*rb(g,2) + rb(g,3)*rb(g,3) + rb(g,4)*rb(g,4)
+          enddo
+       endif
+    else
+       n1 = 1; n2 = 1; n3 = 1
+       do g = 1, np
+          rho(g) = ra(g,1)
+       enddo
+       if (xc_fam == 2) then
+          do g = 1, np
+             sig(g) = ra(g,2)*ra(g,2) + ra(g,3)*ra(g,3) + ra(g,4)*ra(g,4)
+          enddo
+       endif
+    endif
+    do i = 1, nfunc
+       if (ffam(i) == 2) then
+          call xc_gga_vxc(fptr(i), n, rho, sig, vr, vs)
+          call xc_gga_fxc(fptr(i), n, rho, sig, t1, t2, t3)
+          call add(n1, vs, 0_is)
+          call add(n1, t1, n1)
+          call add(n2, t2, 2*n1)
+          call add(n3, t3, 2*n1+n2)
+       else
+          call xc_lda_fxc(fptr(i), n, rho, t1)
+          if (xc_fam == 2) then
+             call add(n1, t1, n1)
+          else
+             call add(n1, t1, 0_is)
+          endif
+       endif
+    enddo
+
+  contains
+
+    subroutine add(m, t, off)
+      integer(is), intent(in) :: m, off
+      real(dp), intent(in)    :: t(m,np)
+      integer(is) :: k, q
+      do k = 1, m
+         do q = 1, np
+            fx(q,off+k) = fx(q,off+k) + fcoef(i)*t(k,q)
+         enddo
+      enddo
+    end subroutine add
+
+  end subroutine xc_second
+
+!######################################################################
+! xc_kernel: first-order potential variables ua, ub (np,nc), nc = 1 (LDA)
+! or 4, of the first-order densities da, db (np,nc) at the densities ra,
+! rb; for the unpolarised functional rb, db, ub are not referenced and
+! ra, da are total densities
+!######################################################################
+  pure subroutine xc_kernel(np, nc, fx, ra, rb, da, db, ua, ub)
+
+    integer(is), intent(in) :: np, nc
+    real(dp), intent(in)    :: fx(np,*), ra(np,4), rb(np,4), da(np,nc), db(np,nc)
+    real(dp), intent(inout) :: ua(np,nc), ub(np,nc)
+
+    integer(is) :: g, c
+    real(dp)    :: s1(np), s2(np), s3(np), p1(np), p2(np), p3(np)
+
+    if (xc_nspin == 2) then
+       if (nc == 1) then
+          do g = 1, np
+             ua(g,1) = fx(g,1)*da(g,1) + fx(g,2)*db(g,1)
+             ub(g,1) = fx(g,2)*da(g,1) + fx(g,3)*db(g,1)
+          enddo
+          return
+       endif
+       ! first-order sigma, then the first-order vrho and vsigma
+       do g = 1, np
+          s1(g) = 2.0_dp*(ra(g,2)*da(g,2) + ra(g,3)*da(g,3) + ra(g,4)*da(g,4))
+          s2(g) = ra(g,2)*db(g,2) + ra(g,3)*db(g,3) + ra(g,4)*db(g,4) &
+               + rb(g,2)*da(g,2) + rb(g,3)*da(g,3) + rb(g,4)*da(g,4)
+          s3(g) = 2.0_dp*(rb(g,2)*db(g,2) + rb(g,3)*db(g,3) + rb(g,4)*db(g,4))
+       enddo
+       do g = 1, np
+          ua(g,1) = fx(g,4)*da(g,1) + fx(g,5)*db(g,1) + fx(g,7)*s1(g) + fx(g,8)*s2(g) + fx(g,9)*s3(g)
+          ub(g,1) = fx(g,5)*da(g,1) + fx(g,6)*db(g,1) + fx(g,10)*s1(g) + fx(g,11)*s2(g) + fx(g,12)*s3(g)
+          p1(g) = fx(g,7)*da(g,1) + fx(g,10)*db(g,1) + fx(g,13)*s1(g) + fx(g,14)*s2(g) + fx(g,15)*s3(g)
+          p2(g) = fx(g,8)*da(g,1) + fx(g,11)*db(g,1) + fx(g,14)*s1(g) + fx(g,16)*s2(g) + fx(g,17)*s3(g)
+          p3(g) = fx(g,9)*da(g,1) + fx(g,12)*db(g,1) + fx(g,15)*s1(g) + fx(g,17)*s2(g) + fx(g,18)*s3(g)
+       enddo
+       do c = 2, 4
+          do g = 1, np
+             ua(g,c) = 2.0_dp*(p1(g)*ra(g,c) + fx(g,1)*da(g,c)) + p2(g)*rb(g,c) + fx(g,2)*db(g,c)
+             ub(g,c) = 2.0_dp*(p3(g)*rb(g,c) + fx(g,3)*db(g,c)) + p2(g)*ra(g,c) + fx(g,2)*da(g,c)
+          enddo
+       enddo
+    else
+       if (nc == 1) then
+          do g = 1, np
+             ua(g,1) = fx(g,1)*da(g,1)
+          enddo
+          return
+       endif
+       do g = 1, np
+          s1(g) = 2.0_dp*(ra(g,2)*da(g,2) + ra(g,3)*da(g,3) + ra(g,4)*da(g,4))
+          ua(g,1) = fx(g,2)*da(g,1) + fx(g,3)*s1(g)
+          p1(g) = 2.0_dp*(fx(g,3)*da(g,1) + fx(g,4)*s1(g))
+       enddo
+       do c = 2, 4
+          do g = 1, np
+             ua(g,c) = p1(g)*ra(g,c) + 2.0_dp*fx(g,1)*da(g,c)
+          enddo
+       enddo
+    endif
+
+  end subroutine xc_kernel
 
 end module scf_xc

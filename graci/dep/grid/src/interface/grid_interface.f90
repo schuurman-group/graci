@@ -8,6 +8,8 @@
 !   grid_sort            PySCF's box ordering (permutation)
 !   grid_sigma           diagnostic sigma(r) of the Delaunay weights
 !   grid_wderiv_contract weight derivatives contracted with integrands
+!   grid_wderiv2         first derivatives of the weights per point, second
+!                        derivatives contracted with an integrand
 !   grid_lebedev, grid_radial   (tests)
 ! Arrays are passed by address in Fortran (column-major) order: float64
 ! ('dptr') and int32 ('iptr') from Python with no copy; ierr = 0 on
@@ -25,6 +27,7 @@ module grid_interface
   use grid_voronoi
   use grid_partition
   use grid_wderiv
+  use grid_wderiv_second
 
   implicit none
 
@@ -112,6 +115,20 @@ contains
          nnb, nb, nq, q, grad, ierr)
 
   end subroutine grid_wderiv_contract_c
+
+  subroutine grid_wderiv2_c(natm, R, Z, adjust, step, mu, cells, weights, npts, xyz, iatom, vol, &
+       nnb, nb, mode, q, w1, H, ierr) bind(c, name='grid_wderiv2')
+
+    integer(is), intent(in)  :: natm, Z(natm), adjust, step, cells, weights, npts, mode
+    integer(is), intent(in)  :: iatom(npts), nnb(natm), nb(max(natm-1,1),natm)
+    real(dp), intent(in)     :: R(3,natm), mu, xyz(3,npts), vol(npts), q(*)
+    real(dp), intent(out)    :: w1(*), H(*)
+    integer(is), intent(out) :: ierr
+
+    call wderiv_second(natm, R, Z, adjust, step, mu, cells, weights, npts, xyz, iatom, vol, &
+         nnb, nb, mode, q, w1, H, ierr)
+
+  end subroutine grid_wderiv2_c
 
   subroutine grid_lebedev_c(n, xyzw, ierr) bind(c, name='grid_lebedev')
 

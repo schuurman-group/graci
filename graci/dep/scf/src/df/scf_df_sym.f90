@@ -70,14 +70,14 @@ module scf_df_sym
 
   logical              :: dfs_ready = .false.
   integer(is)          :: dfs_naux = 0
-  type(sblock_t)       :: tb(8)
+  type(sblock_t), target :: tb(8)
   type(sfactor_t)      :: xs(8)
   ! the factor in the AO basis: xfa(nao,kfa), the first kfb columns closed
   real(dp), allocatable :: xfa(:,:)
   integer(is)          :: kfa = 0, kfb = 0
   ! j^Q of the totally symmetric aux functions and the slabs Y(g,h) of
   ! the last call: Yb(yoff(g,h)+1:), (so_n(g), nq, columns of h)
-  real(dp), allocatable :: jqs(:), Yb(:)
+  real(dp), allocatable, target :: jqs(:), Yb(:)
   integer(ib)          :: yoff(8,8) = 0
   logical              :: ys_valid = .false.
   ! the columns Q of all blocks as tasks

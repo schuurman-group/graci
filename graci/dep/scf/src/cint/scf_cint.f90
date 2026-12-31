@@ -9,6 +9,12 @@
 !     optimizer is made by the caller that needs it: scf_df_sym),
 !     (grad P|Q) int2c2e_ip1, (grad i|j) int1e_ipovlp, (grad i|T|j)
 !     int1e_ipkin, (grad i|1/r_C|j) int1e_iprinv; spherical or Cartesian;
+!   - second derivatives for the Hessian (cint_set_second, 9 components
+!     in the order xx, xy, .., zz): (grad grad i j|P) int3c2e_ipip1,
+!     (grad i grad j|P) int3c2e_ipvip1 (first index on i), (i j|grad
+!     grad P) int3c2e_ipip2, (grad grad P|Q) int2c2e_ipip1 and the
+!     one-electron int1e_ipipovlp, int1e_ipipkin, int1e_ipiprinv,
+!     int1e_iprinvip;
 !   - the atom of every shell, function offsets, AO blocks (consecutive
 !     shells of one atom with at most ab_target functions) and aux tiles
 !     (consecutive aux shells of one atom up to a given size).
@@ -48,6 +54,22 @@ module scf_cint
   procedure(cint_fn), bind(c, name='int1e_ipkin_cart') :: int1e_ipkin_cart
   procedure(cint_fn), bind(c, name='int1e_iprinv_sph') :: int1e_iprinv_sph
   procedure(cint_fn), bind(c, name='int1e_iprinv_cart'):: int1e_iprinv_cart
+  procedure(cint_fn), bind(c, name='int3c2e_ipip1_sph') :: int3c2e_ipip1_sph
+  procedure(cint_fn), bind(c, name='int3c2e_ipip1_cart') :: int3c2e_ipip1_cart
+  procedure(cint_fn), bind(c, name='int3c2e_ipvip1_sph') :: int3c2e_ipvip1_sph
+  procedure(cint_fn), bind(c, name='int3c2e_ipvip1_cart') :: int3c2e_ipvip1_cart
+  procedure(cint_fn), bind(c, name='int3c2e_ipip2_sph') :: int3c2e_ipip2_sph
+  procedure(cint_fn), bind(c, name='int3c2e_ipip2_cart') :: int3c2e_ipip2_cart
+  procedure(cint_fn), bind(c, name='int2c2e_ipip1_sph') :: int2c2e_ipip1_sph
+  procedure(cint_fn), bind(c, name='int2c2e_ipip1_cart') :: int2c2e_ipip1_cart
+  procedure(cint_fn), bind(c, name='int1e_ipipovlp_sph') :: int1e_ipipovlp_sph
+  procedure(cint_fn), bind(c, name='int1e_ipipovlp_cart') :: int1e_ipipovlp_cart
+  procedure(cint_fn), bind(c, name='int1e_ipipkin_sph') :: int1e_ipipkin_sph
+  procedure(cint_fn), bind(c, name='int1e_ipipkin_cart') :: int1e_ipipkin_cart
+  procedure(cint_fn), bind(c, name='int1e_ipiprinv_sph') :: int1e_ipiprinv_sph
+  procedure(cint_fn), bind(c, name='int1e_ipiprinv_cart') :: int1e_ipiprinv_cart
+  procedure(cint_fn), bind(c, name='int1e_iprinvip_sph') :: int1e_iprinvip_sph
+  procedure(cint_fn), bind(c, name='int1e_iprinvip_cart') :: int1e_iprinvip_cart
 
   interface
      subroutine int3c2e_ip1_optimizer(opt, atm, natm, bas, nbas, env) bind(c, name='int3c2e_ip1_optimizer')
@@ -64,6 +86,27 @@ module scf_cint
        integer(c_int), value :: natm, nbas
        real(c_double)        :: env(*)
      end subroutine int3c2e_optimizer
+     subroutine int3c2e_ipip1_optimizer(opt, atm, natm, bas, nbas, env) bind(c, name='int3c2e_ipip1_optimizer')
+       import :: c_int, c_double, c_ptr
+       type(c_ptr)           :: opt
+       integer(c_int)        :: atm(*), bas(*)
+       integer(c_int), value :: natm, nbas
+       real(c_double)        :: env(*)
+     end subroutine int3c2e_ipip1_optimizer
+     subroutine int3c2e_ipvip1_optimizer(opt, atm, natm, bas, nbas, env) bind(c, name='int3c2e_ipvip1_optimizer')
+       import :: c_int, c_double, c_ptr
+       type(c_ptr)           :: opt
+       integer(c_int)        :: atm(*), bas(*)
+       integer(c_int), value :: natm, nbas
+       real(c_double)        :: env(*)
+     end subroutine int3c2e_ipvip1_optimizer
+     subroutine int3c2e_ipip2_optimizer(opt, atm, natm, bas, nbas, env) bind(c, name='int3c2e_ipip2_optimizer')
+       import :: c_int, c_double, c_ptr
+       type(c_ptr)           :: opt
+       integer(c_int)        :: atm(*), bas(*)
+       integer(c_int), value :: natm, nbas
+       real(c_double)        :: env(*)
+     end subroutine int3c2e_ipip2_optimizer
      subroutine cint_del_optimizer(opt) bind(c, name='CINTdel_optimizer')
        import :: c_ptr
        type(c_ptr) :: opt
@@ -72,6 +115,9 @@ module scf_cint
 
   procedure(cint_fn), pointer :: f3c_ip1 => null(), f3c => null(), f2c_ip1 => null()
   procedure(cint_fn), pointer :: f1e_ovl => null(), f1e_kin => null(), f1e_rinv => null()
+  ! second derivatives: both on i, one on i and one on j, both on P
+  procedure(cint_fn), pointer :: f3c_ii => null(), f3c_ij => null(), f3c_pp => null(), f2c_ii => null()
+  procedure(cint_fn), pointer :: f1e_ovl2 => null(), f1e_kin2 => null(), f1e_rinv_ii => null(), f1e_rinv_ij => null()
 
   ! position of the 1/r_C origin in env (PySCF's PTR_RINV_ORIG, 0-based 4)
   integer(is), parameter :: rinv_orig = 4
@@ -97,6 +143,7 @@ module scf_cint
   ! workspace sizes (doubles) and the 3-centre optimizer
   integer(is) :: ncache3 = 0, ncache2 = 0, ncache1 = 0
   type(c_ptr) :: opt3 = c_null_ptr
+  type(c_ptr) :: opt3_ii = c_null_ptr, opt3_ij = c_null_ptr, opt3_pp = c_null_ptr
 
 contains
 
@@ -230,9 +277,71 @@ contains
 
   end subroutine cint_set
 
+!######################################################################
+! cint_set_second: routines, workspace sizes and optimizers of the
+! second-derivative integrals (after cint_set; released by cint_free)
+!######################################################################
+  subroutine cint_set_second(cart)
+
+    logical, intent(in) :: cart
+
+    integer(is)    :: s
+    integer(c_int) :: shls(4), dims(4)
+    integer(is)    :: n3, n2, n1
+
+    if (cart) then
+       f3c_ii => int3c2e_ipip1_cart; f3c_ij => int3c2e_ipvip1_cart; f3c_pp => int3c2e_ipip2_cart
+       f2c_ii => int2c2e_ipip1_cart
+       f1e_ovl2 => int1e_ipipovlp_cart; f1e_kin2 => int1e_ipipkin_cart
+       f1e_rinv_ii => int1e_ipiprinv_cart; f1e_rinv_ij => int1e_iprinvip_cart
+    else
+       f3c_ii => int3c2e_ipip1_sph; f3c_ij => int3c2e_ipvip1_sph; f3c_pp => int3c2e_ipip2_sph
+       f2c_ii => int2c2e_ipip1_sph
+       f1e_ovl2 => int1e_ipipovlp_sph; f1e_kin2 => int1e_ipipkin_sph
+       f1e_rinv_ii => int1e_ipiprinv_sph; f1e_rinv_ij => int1e_iprinvip_sph
+    endif
+
+    ! workspace: as in cint_set, the sum of the diagonal combinations
+    n3 = 0; n2 = 0; n1 = 0
+    dims = 1
+    do s = 1, cn_bas
+       shls = int(s-1, c_int)
+       if (cn_ax > 0) then
+          n3 = max(n3, need(f3c_ii), need(f3c_ij), need(f3c_pp))
+       endif
+       if (s > cn_ao) then
+          n2 = max(n2, need(f2c_ii))
+       else
+          n1 = max(n1, need(f1e_ovl2), need(f1e_kin2), need(f1e_rinv_ii), need(f1e_rinv_ij))
+       endif
+    enddo
+    ncache3 = max(ncache3, 3*n3 + 64)
+    ncache2 = max(ncache2, 2*n2 + 64)
+    ncache1 = max(ncache1, 2*n1 + 64)
+
+    ! optimizers from the AO shells (as in cint_set)
+    if (cn_ax > 0) then
+       call int3c2e_ipip1_optimizer(opt3_ii, catm, cn_atm, cbas, cn_ao, cenv)
+       call int3c2e_ipvip1_optimizer(opt3_ij, catm, cn_atm, cbas, cn_ao, cenv)
+       call int3c2e_ipip2_optimizer(opt3_pp, catm, cn_atm, cbas, cn_ao, cenv)
+    endif
+
+  contains
+
+    function need(f) result(m)
+      procedure(cint_fn) :: f
+      integer(is) :: m
+      m = int(f(c_null_ptr, dims, shls, catm, cn_atm, cbas, cn_bas, cenv, c_null_ptr, c_null_ptr), is)
+    end function need
+
+  end subroutine cint_set_second
+
   subroutine cint_free()
     if (c_associated(opt3)) call cint_del_optimizer(opt3)
-    opt3 = c_null_ptr
+    if (c_associated(opt3_ii)) call cint_del_optimizer(opt3_ii)
+    if (c_associated(opt3_ij)) call cint_del_optimizer(opt3_ij)
+    if (c_associated(opt3_pp)) call cint_del_optimizer(opt3_pp)
+    opt3 = c_null_ptr; opt3_ii = c_null_ptr; opt3_ij = c_null_ptr; opt3_pp = c_null_ptr
     if (allocated(catm)) deallocate(catm, cbas, cenv, shn, sho, sha)
     if (allocated(ab_s0)) deallocate(ab_s0, ab_s1, ab_off, ab_n, ab_atm)
     nab = 0

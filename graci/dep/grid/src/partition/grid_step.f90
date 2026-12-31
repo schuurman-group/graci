@@ -132,4 +132,43 @@ contains
 
   end subroutine step_eval_der
 
+!######################################################################
+! step_eval_der2: s(nu), ds/dnu and d2s/dnu2
+!######################################################################
+  pure subroutine step_eval_der2(step, mu, nu, s, ds, d2s)
+
+    integer(is), intent(in) :: step
+    real(dp), intent(in)    :: mu, nu
+    real(dp), intent(out)   :: s, ds, d2s
+    real(dp)                :: p1, p2, p3, g1, g2, g3, x, aa, bb, da, db
+
+    if (step == step_b3) then
+       p1 = (3.0_dp - nu*nu)*nu*0.5_dp
+       p2 = (3.0_dp - p1*p1)*p1*0.5_dp
+       p3 = (3.0_dp - p2*p2)*p2*0.5_dp
+       ! derivatives of the three steps; p''(x) = -3x
+       g1 = 1.5_dp*(1.0_dp - nu*nu)
+       g2 = 1.5_dp*(1.0_dp - p1*p1)
+       g3 = 1.5_dp*(1.0_dp - p2*p2)
+       s = 0.5_dp*(1.0_dp - p3)
+       ds = -0.5_dp*g3*g2*g1
+       d2s = 1.5_dp*(p2*(g2*g1)**2 + g3*(p1*g1*g1 + g2*nu))
+    else
+       x = min(max(nu, -1.0_dp), 1.0_dp)
+       aa = (1.0_dp - x)**mu
+       bb = (1.0_dp + x)**mu
+       s = aa/(aa + bb)
+       if (x <= -1.0_dp .or. x >= 1.0_dp) then
+          ds = 0.0_dp
+          d2s = 0.0_dp
+       else
+          da = -mu*(1.0_dp - x)**(mu - 1.0_dp)
+          db = mu*(1.0_dp + x)**(mu - 1.0_dp)
+          ds = -2.0_dp*mu*(1.0_dp - x)**(mu - 1.0_dp)*(1.0_dp + x)**(mu - 1.0_dp)/(aa + bb)**2
+          d2s = ds*(-2.0_dp*(mu - 1.0_dp)*x/(1.0_dp - x*x) - 2.0_dp*(da + db)/(aa + bb))
+       endif
+    endif
+
+  end subroutine step_eval_der2
+
 end module grid_step

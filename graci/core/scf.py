@@ -97,6 +97,11 @@ class Scf:
         # with the atoms) for DFT
         self.gradient       = False
         self.grid_response  = True
+        # analytic nuclear Hessian of the SCF energy (native backend only),
+        # with the grid response as for the gradient, and the threshold of
+        # its linear equations (None: scf_hess.HESS_TOL)
+        self.hessian        = False
+        self.hess_tol       = None
         
         # computed quantities
         self.mol          = None 
@@ -124,6 +129,10 @@ class Scf:
         # PySCF molecule, and its timings/diagnostics
         self.grad         = None
         self.grad_info    = None
+        # nuclear Hessian (3 natm, 3 natm), Hartree/Bohr^2, coordinates
+        # x1 y1 z1 x2 ..., same frame, and its timings/diagnostics
+        self.hess         = None
+        self.hess_info    = None
 
         # class variables
         self.valid_grids  = ['sg1_prune']
@@ -208,7 +217,10 @@ class Scf:
                      ' not recognised (native | pyscf)\n')
         if self.gradient and backend != 'native':
             sys.exit('\n $scf gradient = true needs backend = native\n')
+        if self.hessian and backend != 'native':
+            sys.exit('\n $scf hessian = true needs backend = native\n')
         self.grad, self.grad_info = None, None
+        self.hess, self.hess_info = None, None
 
         if backend == 'native':
             # catch the use of XC functional aliases
@@ -231,6 +243,8 @@ class Scf:
             self.naux      = res['naux']
             self.grad      = res.get('grad')
             self.grad_info = res.get('grad_info')
+            self.hess      = res.get('hess')
+            self.hess_info = res.get('hess_info')
             _df_cache[self.label] = (self.geom_hash(), res['cderi'])
         else:
             scf_pyscf = self.run_pyscf(pymol, guess)
@@ -281,6 +295,8 @@ class Scf:
             output.print_scf_summary(self)
             if self.grad is not None:
                 output.print_scf_gradient(self)
+            if self.hess is not None:
+                output.print_scf_hessian(self)
 
         # write the Molden file if requested
         if self.print_orbitals:
@@ -316,6 +332,8 @@ class Scf:
             output.print_scf_summary(self)
             if getattr(self, 'grad', None) is not None:
                 output.print_scf_gradient(self)
+            if getattr(self, 'hess', None) is not None:
+                output.print_scf_hessian(self)
 
         # write the Molden file if requested
         if self.print_orbitals:

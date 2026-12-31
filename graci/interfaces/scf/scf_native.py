@@ -37,10 +37,11 @@ from pyscf import scf as pyscf_scf
 from pyscf.dft import libxc
 import graci.core.libs as libs
 import graci.interfaces.scf.scf_grad as scf_grad
+import graci.interfaces.scf.scf_hess as scf_hess
 import graci.interfaces.sym.sym as sym
 
-# orbital-gradient threshold when a nuclear gradient is requested and
-# conv_tol_grad is not set (the error of the gradient is linear in the
+# orbital-gradient threshold when a nuclear gradient or Hessian is
+# requested and conv_tol_grad is not set (their errors are linear in the
 # orbital gradient)
 CONV_TOL_GRAD_GRADIENT = 1e-6
 
@@ -72,6 +73,8 @@ def check_input(scf_obj, mf):
         unsupported.append('damp_fac')
     if scf_obj.gradient and mf.mol.has_ecp():
         unsupported.append('gradients with effective core potentials')
+    if scf_obj.hessian and mf.mol.has_ecp():
+        unsupported.append('Hessians with effective core potentials')
     if scf_obj.xc != 'hf':
         ni = mf._numint
         xctype = ni._xc_type(scf_obj.xc)
@@ -83,8 +86,8 @@ def check_input(scf_obj, mf):
         if abs(omega) > 1e-12:
             unsupported.append('range-separated functionals')
     if len(unsupported) > 0:
-        # (PySCF's SCF has no gradient in GRaCI)
-        hint = '' if scf_obj.gradient else \
+        # (PySCF's SCF has no gradient and no Hessian in GRaCI)
+        hint = '' if scf_obj.gradient or scf_obj.hessian else \
                '\n Set backend = pyscf in the $scf section to use PySCF\'s SCF.'
         sys.exit('\n $scf backend = native (the default) does not support: ' +
                  ', '.join(unsupported) + hint + '\n')
@@ -399,7 +402,8 @@ def run(scf_obj, pymol, guess):
     gradient norm, timings) and, if converged, mo_coeff, mo_occ,
     mo_energy, e_tot, fock_ao, hyb, naux and the DF tensor cderi (None if
     only the symmetry-blocked tensor of the library was made); with
-    scf_obj.gradient also grad (natm, 3) and grad_info
+    scf_obj.gradient also grad (natm, 3) and grad_info, with
+    scf_obj.hessian hess (3 natm, 3 natm) and hess_info
     """
     t_start = time.time()
     mf = scf_obj.pyscf_obj()
@@ -442,6 +446,9 @@ def run(scf_obj, pymol, guess):
         ng_all = int(weights.size)
         # symmetry-unique points: one point per orbit, weight m_u w_u
         unique, sym_note = unique_grid(scf_obj, sym_obj, grids)
+        if unique is not None and scf_obj.hessian and not blocked:
+            # the Hessian takes unique points only with blocks of irreps
+            unique, sym_note = None, 'the Hessian needs jk_symmetry for the unique points'
         if unique is None and sym_note == 'no symmetry tables':
             sym_note = table_note
         if unique is not None:
@@ -486,7 +493,7 @@ def run(scf_obj, pymol, guess):
     conv_tol_grad = scf_obj.conv_tol_grad
     if conv_tol_grad is None:
         conv_tol_grad = np.sqrt(scf_obj.conv_tol)
-        if scf_obj.gradient:
+        if scf_obj.gradient or scf_obj.hessian:
             conv_tol_grad = min(conv_tol_grad, CONV_TOL_GRAD_GRADIENT)
     diis_space = scf_obj.diis_space if scf_obj.diis_space > 0 else 14
     diis_start = scf_obj.diis_start if scf_obj.diis_start is not None else 1
@@ -515,6 +522,12 @@ def run(scf_obj, pymol, guess):
         petite = sym_obj if getattr(scf_obj, 'grad_symmetry', True) else None
         grad, grad_info = scf_grad.gradient(scf_obj, mf, pymol, auxmol, cderi, Fa, Fb, unique=unique,
                                             petite=petite)
+    # nuclear Hessian, likewise
+    hess, hess_info = None, None
+    if ierr == 0 and info[0] == 1 and scf_obj.hessian:
+        petite = sym_obj if getattr(scf_obj, 'grad_symmetry', True) else None
+        hess, hess_info = scf_hess.hessian(scf_obj, mf, pymol, auxmol, cderi, Fa, Fb, unique=unique,
+                                           petite=petite, group=sym_obj)
     if ierr == 0 and info[0] == 1 and df_stats is not None:
         libs.lib_func('scf_free_session', [])
         _kept.update(key=tensor_key(scf_obj), sym=sym_obj, aux=sym_obj.so_basis(df_stats['aux_tables']))
@@ -575,4 +588,6 @@ def run(scf_obj, pymol, guess):
             'cderi'    : cderi,
             'grad'     : grad,
             'grad_info': grad_info,
+            'hess'     : hess,
+            'hess_info': hess_info,
             'info'     : info_d}

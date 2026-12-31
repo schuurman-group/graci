@@ -57,10 +57,37 @@ damp_fac, a diag_method other than cdiis, and meta-GGA, range-separated
 or non-local functionals; GRaCI stops with a message that says so if one
 of these is used with the native backend. The native backend also keeps
 the density-fitting tensor in memory, where PySCF can put it on disk.
-Nuclear gradients of the SCF energy ($scf gradient, $geomopt) need the
-native backend. The energies of the two agree to within the convergence
-threshold of the SCF. A calculation that is restarted from a checkpoint
-file keeps the backend that is stored in it.
+Nuclear gradients and Hessians of the SCF energy ($scf gradient, $scf
+hessian, $geomopt) need the native backend. The energies of the two agree
+to within the convergence threshold of the SCF. A calculation that is
+restarted from a checkpoint file keeps the backend that is stored in it.
+
+## Nuclear Hessian of the SCF energy
+$scf hessian = true computes the analytic second derivatives of the SCF
+energy with respect to the nuclear coordinates (native backend: RHF/ROHF
+and RKS/ROKS with LDA, GGA and global hybrid functionals, density
+fitting, no effective core potentials). The Hessian is the exact
+derivative of the energy that the SCF reports: the auxiliary basis and,
+with grid_response = true (the default), the quadrature points and their
+weights move with the atoms; grid_response = false gives the Hessian for
+a fixed grid. It is printed (lower triangle, Hartree/Bohr^2) and stored
+in the checkpoint file;
+
+`gextract <checkpoint file> -hess <label of the $scf section>`
+
+writes it to hess/<label>_scf as a square matrix with the coordinates in
+the order x1 y1 z1 x2 ... Frequencies and normal modes are not computed.
+
+hess_tol (default 1.e-4) is the threshold of the linear equations for the
+first-order orbitals, the norm of the residual of a displacement. The
+error of the Hessian is quadratic in it, below 1e-7 with the default.
+With hessian = true the default of conv_tol_grad is 1e-6, as for
+gradients. The output warns if the orbital Hessian has negative
+eigenvalues: the SCF has then ended in a saddle point of the energy as a
+function of the orbitals. $geomopt and $meciopt do not compute the Hessian
+at their steps. Before the calculation the memory it needs is estimated,
+and GRaCI stops with a message if it is not free. See
+examples/h2o_scf_hessian.
 
 ## Point-group symmetry and the orientation of the molecule
 With use_sym = True (or sym_grp) in the $molecule section the molecule is
@@ -151,6 +178,14 @@ are used and the output says so. $scf grad_symmetry = false (default
 true) switches this off for the gradient of the section and for the
 $mrsftddft sections that use it (the results agree to better than 1e-10
 Hartree/Bohr).
+
+The SCF Hessian uses all of this: symmetry-unique integrals
+(grad_symmetry) and grid points (grid_symmetry), and blocks of irreps for
+the functions, the orbitals and the displacements, made from the blocked
+density-fitting tensor (jk_symmetry). Only displacements of the same
+irrep are coupled, and the linear equations are solved irrep by irrep.
+Each keyword switches off its part; with jk_symmetry = false there are no
+blocks, and the SCF and its Hessian then use the full grid.
 
 ## Environment variables
 A small number of environment variables need to be

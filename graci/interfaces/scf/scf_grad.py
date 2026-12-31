@@ -45,6 +45,7 @@ PARTS = ['nuclear repulsion', 'kinetic', 'nuclear attraction', 'overlap',
 DF_STATS = ['time_cint', 'time_tiles', 'time_dots', 'values', 'tasks', 'tiles', 'max_tile',
             'time_3c', 'time_2c', 'values_all', 'operations']
 
+# error codes of the library (the higher ones: scf_hess.py)
 ERRORS = {11: 'no SCF state in the library',
           12: 'the libcint arrays do not match the basis',
           13: 'the Cholesky factor of the auxiliary metric is not the factor of the DF tensor '
@@ -73,13 +74,13 @@ def symmetrise(pymol, de):
         sys.exit('\n symmetrise: ' + str(err) + '\n')
 
 
-def metric_factor(auxmol):
+def metric_factor(auxmol, keyword='gradient'):
     """lower Cholesky factor of the auxiliary Coulomb metric (P|Q), the
     factor PySCF uses for its DF tensor (df.incore.cholesky_eri)"""
     try:
         L = scipy.linalg.cholesky(auxmol.intor('int2c2e', hermi=1), lower=True)
     except scipy.linalg.LinAlgError:
-        sys.exit('\n $scf gradient: the auxiliary Coulomb metric is not positive '
+        sys.exit('\n $scf ' + keyword + ': the auxiliary Coulomb metric is not positive '
                  'definite (linearly dependent auxiliary basis)\n')
     return np.asfortranarray(L)
 
@@ -92,6 +93,58 @@ def conc_arrays(pymol, auxmol):
     return (np.ascontiguousarray(atm, dtype=np.int32),
             np.ascontiguousarray(bas, dtype=np.int32),
             np.ascontiguousarray(env, dtype=float))
+
+
+def library_arrays(scf_obj, mf, pymol, auxmol, cderi, unique, petite, keyword='gradient'):
+    """
+    what the derivative kernels take from PySCF and libgrid (arguments as
+    in gradient; keyword names the calculation in the error messages):
+    number of auxiliary functions, Cholesky factor of their metric (a
+    dummy with the symmetry-blocked DF tensor, whose factors the library
+    has), libcint arrays, nuclear charges, number of grid points (0: HF)
+    and their atoms (from 1; 0: unknown), and whether the quadrature
+    moves with the atoms. With petite the library gets the tables of the
+    auxiliary functions.
+    """
+    naux = int(auxmol.nao_nr())
+    if cderi is None:
+        # the library has the factors of the blocks of the metric
+        L = np.zeros((1, 1), order='F')
+    else:
+        if cderi.shape[0] != naux:
+            sys.exit('\n $scf ' + keyword + ': the DF tensor has ' + str(cderi.shape[0]) + ' vectors for '
+                     + str(naux) + ' auxiliary functions (linearly dependent auxiliary basis)\n')
+        L = metric_factor(auxmol, keyword)
+    atm, bas, env = conc_arrays(pymol, auxmol)
+    zc = np.asarray(pymol.atom_charges(), dtype=float)
+
+    # atoms of the grid points (libgrid), for the grid translation term
+    is_dft = scf_obj.xc != 'hf'
+    wresp = is_dft and bool(scf_obj.grid_response)
+    ng, own = 0, np.zeros(1, dtype=np.int32)
+    if is_dft:
+        grids = mf.grids
+        ng = int(grids.weights.size) if unique is None else int(unique[0].size)
+        if getattr(grids, '_resp', None) is None:
+            if wresp:
+                sys.exit('\n $scf ' + keyword + ': the grid response needs the libgrid quadrature '
+                         'grid; set grid_response = false\n')
+            own = np.zeros(ng, dtype=np.int32)
+        elif unique is None:
+            own = np.ascontiguousarray(grids.atm_idx + 1, dtype=np.int32)
+        else:
+            own = np.ascontiguousarray(grids.atm_idx[unique[0]] + 1, dtype=np.int32)
+
+    # petite list: tables of the auxiliary functions for the library
+    if petite is not None:
+        try:
+            pimg, psgn = petite.basis_tables(auxmol)
+        except sym.SymmetryError as err:
+            sys.exit('\n $scf ' + keyword + ': auxiliary basis: ' + str(err) + '\n')
+        ierr = libs.lib_func('scf_set_aux_symmetry', [naux, petite.nop, pimg, psgn, 0])
+        if ierr != 0:
+            sys.exit('\n scf_set_aux_symmetry: error ' + str(ierr) + '\n')
+    return naux, L, atm, bas, env, zc, ng, own, wresp
 
 
 def gradient(scf_obj, mf, pymol, auxmol, cderi, Fa, Fb, unique=None, petite=None):
@@ -118,46 +171,8 @@ def gradient(scf_obj, mf, pymol, auxmol, cderi, Fa, Fb, unique=None, petite=None
     """
     t_start = time.time()
     natm = pymol.natm
-    naux = int(auxmol.nao_nr())
-    if cderi is None:
-        # the library has the factors of the blocks of the metric
-        L = np.zeros((1, 1), order='F')
-    else:
-        if cderi.shape[0] != naux:
-            sys.exit('\n $scf gradient: the DF tensor has ' + str(cderi.shape[0]) + ' vectors for '
-                     + str(naux) + ' auxiliary functions (linearly dependent auxiliary basis)\n')
-        L = metric_factor(auxmol)
-    atm, bas, env = conc_arrays(pymol, auxmol)
-    zc = np.asarray(pymol.atom_charges(), dtype=float)
-
-    # atoms of the grid points (libgrid), for the grid translation term
-    is_dft = scf_obj.xc != 'hf'
-    wresp = is_dft and bool(scf_obj.grid_response)
-    if is_dft:
-        grids = mf.grids
-        ng = int(grids.weights.size) if unique is None else int(unique[0].size)
-        if getattr(grids, '_resp', None) is None:
-            if wresp:
-                sys.exit('\n $scf gradient: the grid response needs the libgrid quadrature '
-                         'grid; set grid_response = false\n')
-            own = np.zeros(ng, dtype=np.int32)
-        elif unique is None:
-            own = np.ascontiguousarray(grids.atm_idx + 1, dtype=np.int32)
-        else:
-            own = np.ascontiguousarray(grids.atm_idx[unique[0]] + 1, dtype=np.int32)
-    else:
-        ng = 0
-        own = np.zeros(1, dtype=np.int32)
-
-    # petite list: tables of the auxiliary functions for the library
-    if petite is not None:
-        try:
-            pimg, psgn = petite.basis_tables(auxmol)
-        except sym.SymmetryError as err:
-            sys.exit('\n $scf gradient: auxiliary basis: ' + str(err) + '\n')
-        ierr = libs.lib_func('scf_set_aux_symmetry', [naux, petite.nop, pimg, psgn, 0])
-        if ierr != 0:
-            sys.exit('\n scf_set_aux_symmetry: error ' + str(ierr) + '\n')
+    naux, L, atm, bas, env, zc, ng, own, wresp = library_arrays(scf_obj, mf, pymol, auxmol, cderi, unique, petite)
+    grids = mf.grids if ng > 0 else None
 
     opts = np.array([1.0 if wresp else 0.0, 0.0, 0.0, 0.0 if petite is None else 1.0])
     grad = np.zeros((3, natm), order='F')

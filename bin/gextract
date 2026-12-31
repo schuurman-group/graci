@@ -41,6 +41,9 @@ def main():
 
     # MRSF-TDDFT and SCF gradients
     extract_grad(chkpt_file, extract_list)
+
+    # SCF Hessians
+    extract_hess(chkpt_file, extract_list)
     
     return
 
@@ -59,6 +62,7 @@ def read_cmdline():
                     '-diabpot'  : None,
                     '-adiabpot' : None,
                     '-grad'     : None,
+                    '-hess'     : None,
                     '-format'   : 'molden',
                     '-cutoff'   : 0,
                     '-cartao'   : 'true'}
@@ -107,7 +111,7 @@ def extract_orbitals(chkpt_file, extract_list):
 
         # these are not orbital related
         non_orb = ['-dets', '-cutoff', '-format', '-cartao',
-                   '-diabpot', '-adiabpot', '-grad']
+                   '-diabpot', '-adiabpot', '-grad', '-hess']
         if key in non_orb:
             continue
 
@@ -503,6 +507,41 @@ def extract_grad(chkpt_file, extract_list):
                 f.write('{:3s}'.format(asym[A])+
                         ''.join(['{:18.10f}'.format(v) for v in obj.grad[k][A]])+'\n')
     print('gradient files written to grad/')
+
+    return
+
+#
+def extract_hess(chkpt_file, extract_list):
+    """Write the nuclear Hessian stored with an Scf object ($scf hessian =
+    true) to the file hess/<label>_scf: the coordinates (Bohr) it belongs
+    to and the matrix (Hartree/Bohr^2), one row per displacement, in the
+    order x1 y1 z1 x2 ..."""
+
+    if extract_list['-hess'] is None:
+        return
+
+    label = extract_list['-hess']
+    names = [name for name in chkpt.contents(file_name=chkpt_file) if name.startswith('Scf.')]
+    cand = [n for n in names if n.split('.', 1)[1] == label]
+    objs = [chkpt.read(n, file_name=chkpt_file, build_subobj=True) for n in (cand if len(cand) == 1 else names)]
+    objs = [o for o in objs if o is not None and getattr(o, 'hess', None) is not None]
+    if len(objs) != 1:
+        print('gextract -hess: cannot identify an Scf object with a Hessian (available: '+str(names)+')')
+        return
+    obj = objs[0]
+    asym, crds = obj.mol.asym, obj.mol.pymol().atom_coords()
+    if not os.path.isdir('hess'):
+        os.mkdir('hess')
+    fname = 'hess/'+str(obj.label)+'_scf'
+    with open(fname, 'w') as f:
+        f.write('# SCF Hessian, section '+str(obj.label)+', E = '+'{:.10f}'.format(obj.energy)+' Ha\n')
+        f.write('# coordinates (Bohr)\n')
+        for A in range(len(asym)):
+            f.write('{:3s}'.format(asym[A])+''.join(['{:18.10f}'.format(v) for v in crds[A]])+'\n')
+        f.write('# Hessian (Hartree/Bohr^2)\n')
+        for row in obj.hess:
+            f.write(''.join(['{:18.10f}'.format(v) for v in row])+'\n')
+    print('Hessian file written to '+fname)
 
     return
 

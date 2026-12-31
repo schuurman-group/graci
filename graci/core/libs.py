@@ -436,6 +436,16 @@ scf_registry = {
     # (3,natm,8), qxc (ngrid), timings, ierr
     'scf_gradient'      : ['int32']*6 + ['dptr','int32','int32'] + ['dptr']*4 + ['int32','iptr'] +
                           ['dptr']*5 + ['int32'],
+    # nuclear Hessian: the first 15 arguments of scf_gradient, first
+    # derivatives of the weights (3 natm,ngrid), opts, parts (3 natm,
+    # 3 natm,16), qxc (ngrid), first-order orbitals (nao,nocc,3 natm),
+    # timings, ierr
+    'scf_hessian'       : ['int32']*6 + ['dptr','int32','int32'] + ['dptr']*4 + ['int32','iptr'] +
+                          ['dptr']*6 + ['int32'],
+    # naux, metric factor, Fa, Fb, occupied orbitals, vectors, first-order
+    # orbitals (nao,nocc,nvec), opts, orbitals (nao,nocc), first-order Fock
+    # matrices (nao,nocc,nvec), timings, ierr
+    'scf_first_order'   : ['int32'] + ['dptr']*3 + ['int32']*2 + ['dptr']*5 + ['int32'],
     # natm, natm (AO + aux), nbas (AO + aux), nenv, atm, bas, env, AO
     # shells, cart, nao, naux, nvec, forms, scale factors, ka, X, gam,
     # Dm, cv, kptr, Lf, Rf, gpq (naux,naux,nvec), opts, g3 (3,natm,nvec),
@@ -485,6 +495,8 @@ scf_intent = {
     'scf_df_get'        : ['in']*2 + ['out']*4,
     'scf_df_mo'         : ['in']*4 + ['out']*7,
     'scf_gradient'      : ['in']*16 + ['out']*5,
+    'scf_hessian'       : ['in']*17 + ['out']*5,
+    'scf_first_order'   : ['in']*8 + ['out']*4,
     'scf_dfgrad_fam'    : ['in']*24 + ['out']*4,
     'scf_onegrad'       : ['in']*12 + ['out']*5,
     'scf_xcgrad'        : ['in']*14 + ['out']*6,
@@ -525,6 +537,10 @@ grid_registry = {
     # nnb, nb, nq, q(npts,nq), grad(3,natm,nq), ierr
     'grid_wderiv_contract' : ['int32','dptr','iptr','int32','int32','double','int32','int32','int32',
                               'dptr','iptr','dptr','iptr','iptr','int32','dptr','dptr','int32'],
+    # natm, R, Z, adjust, step, mu, cells, weights, npts, xyz, iatom, vol,
+    # nnb, nb, mode, q(npts), w1(3 natm,npts), H(3 natm,3 natm), ierr
+    'grid_wderiv2'         : ['int32','dptr','iptr','int32','int32','double','int32','int32','int32',
+                              'dptr','iptr','dptr','iptr','iptr','int32','dptr','dptr','dptr','int32'],
     # n, xyzw(4,n), ierr
     'grid_lebedev'         : ['int32','dptr','int32'],
     # scheme, n, z, r, dr, ierr
@@ -539,6 +555,7 @@ grid_intent = {
     'grid_sort'            : ['in']*4 + ['out']*2,
     'grid_sigma'           : ['in']*12 + ['out']*2,
     'grid_wderiv_contract' : ['in']*16 + ['out']*2,
+    'grid_wderiv2'         : ['in']*16 + ['out']*3,
     'grid_lebedev'         : ['in','out','out'],
     'grid_radial'          : ['in']*3 + ['out']*3
 }

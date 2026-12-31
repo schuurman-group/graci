@@ -311,6 +311,60 @@ def print_scf_gradient(scf):
     return
 
 #
+def print_scf_hessian(scf):
+    """print the nuclear Hessian of the SCF energy (lower triangle)"""
+    global file_names
+
+    asym = scf.mol.asym
+    info = scf.hess_info
+    n    = 3*len(asym)
+    ncol = 6
+    lbl  = ['{:3d} {:2s} {}'.format(A+1, asym[A], c) for A in range(len(asym)) for c in 'xyz']
+    with output_file(file_names['out_file'], 'a+') as outfile:
+        outfile.write('\n Nuclear Hessian of the REF energy (Hartree/Bohr^2)')
+        if str(scf.xc).lower() != 'hf':
+            outfile.write(', grid response included' if info['grid_response']
+                          else ', fixed grid (no grid response)')
+        for j0 in range(0, n, ncol):
+            cols = range(j0, min(j0+ncol, n))
+            outfile.write('\n\n' + 12*' ' + ''.join(['{:>13s}'.format(lbl[j]) for j in cols]))
+            for i in range(j0, n):
+                outfile.write('\n   ' + lbl[i] + ' ' +
+                              ''.join(['{:13.7f}'.format(round(scf.hess[i, j], 7) + 0.) for j in cols if j <= i]))
+        outfile.write('\n\n   |sum over atoms| {:.1e}, asymmetry {:.1e}'.format(info['sum_rule'], info['asymmetry']))
+        outfile.write('\n   linear equations: {:d} iterations, {:d} products for {:d} displacements, '
+                      'residual {:.1e} (hess_tol {:.0e})'.format(info['iterations'], info['products'], n,
+                                                                 info['residual'], info['hess_tol']))
+        if not info['converged']:
+            outfile.write('\n   WARNING: linear equations of the Hessian not converged')
+        if info['negative'] > 0:
+            outfile.write('\n   WARNING: the SCF solution is not a minimum: {:d} negative eigenvalue(s) of the '
+                          'orbital Hessian, lowest {:.4f}'.format(info['negative'], info['lowest_eig']))
+        outfile.write('\n Hessian time {:.2f} s (second-derivative integrals {:.2f}, first-order quantities {:.2f}, '
+                      'XC {:.2f},\n   weights {:.2f}, linear equations {:.2f}, set-up {:.2f})\n'.format(
+                      info['time_total'], info['time_second'], info['time_first'], info['time_xc'],
+                      info['time_weights'], info['time_products'] + info['time_kernel'] + info['time_solver'],
+                      info['time_setup']))
+        # symmetry used
+        if scf.scf_info.get('grid_group', ''):
+            use = []
+            if info['blocks']:
+                use.append('blocks of irreps')
+            if info['petite_ops'] > 1:
+                use.append('symmetry-unique integrals ({:d} operations)'.format(info['petite_ops']))
+            if info['grid_unique']:
+                use.append('symmetry-unique grid points')
+            outfile.write(' point group {} in the Hessian: {}\n'.format(
+                          scf.scf_info['grid_group'], ', '.join(use) if use else 'not used'))
+            if info['petite_asked'] and info['petite_ops'] < 2:
+                outfile.write('   integrals over all atom pairs and triples: the occupied orbitals do not have '
+                              'the point group\n')
+        outfile.write('\n')
+        outfile.flush()
+
+    return
+
+#
 def print_dftmrci_header(label):
     global file_names
 

@@ -29,7 +29,7 @@ module scf_df
 
   type(c_ptr)           :: bptr = c_null_ptr
   integer(is)           :: naux_d = 0, npair_d = 0, nao_d = 0
-  real(dp), allocatable :: Yslab(:)
+  real(dp), allocatable, target :: Yslab(:)
   ! state of the last df_jk call: factor (nao,ky_a), closed columns ky_b,
   ! j^Q of its total density; y_valid: Yslab holds B^Q Xy
   real(dp), allocatable :: Xy(:,:), jq_last(:)

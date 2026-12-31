@@ -135,6 +135,7 @@ class MrsftddftAdapter:
         scf.print_orbitals = False
         scf.restart = False
         scf.guess_label = None
+        scf.hessian = False
         energy = scf.run(mol, base.scf)
         info['scf_wall'] = time.time() - t0
         if energy is None:
@@ -289,6 +290,7 @@ class ScfAdapter:
         scf.restart = False
         scf.guess_label = None
         scf.gradient = True
+        scf.hessian = False
         energy = scf.run(mol, base)
         if energy is None or scf.grad is None:
             output.print_message('$geomopt: SCF not converged at the trial geometry')

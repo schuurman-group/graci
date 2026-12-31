@@ -58,6 +58,8 @@ scf_kword      = {'xc'             : str,
                   'backend'        : str,
                   'mem_budget'     : float,
                   'gradient'       : bool,
+                  'hessian'        : bool,
+                  'hess_tol'       : float,
                   'grid_response'  : bool,
                   'label'          : str}
 
