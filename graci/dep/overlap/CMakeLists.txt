@@ -39,8 +39,11 @@ if(CMAKE_Fortran_COMPILER_ID MATCHES "GNU")
   set(bounds "-fbounds-check")
 endif()
 if(CMAKE_Fortran_COMPILER_ID MATCHES "Intel")
+  # No -ipo: with it, ifx 2025.3 can transpose local allocatable arrays but
+  # keep the old extents, so that memory outside the array is overwritten
+  # (seen in libscf with -O3 -ipo). It gives no speed here.
   set(dialect "-w -g -O3 -cpp -free -implicitnone -traceback \
-               -mkl -qopenmp -xhost -auto -ipo -qopt-prefetch \
+               -mkl -qopenmp -xhost -auto -qopt-prefetch \
                -check noarg_temp_created")
   set(bounds "-check bounds")
   add_definitions(-DUSE_MKL)

@@ -32,7 +32,7 @@
 
  $spinorbit section
  couple_groups  = [singlet triplet]
- couple_states  = [1:4] [1:4]
+ couple_states  = [[1:4] [1:4]]
  $end
 
  
