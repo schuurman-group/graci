@@ -502,6 +502,48 @@ contains
     return
     
   end function phase_slow
+
+!######################################################################
+! phase_spinflip: Computes the phase factor for the spin-flip
+!                 excitation a_ic,alpha^\dagger a_ia,beta | dI >, with
+!                 the determinants in alpha-string, beta-string order.
+!                 Note that phase_slow cannot be used here, as it
+!                 assumes a spin-conserving excitation.
+!######################################################################
+  function phase_spinflip(dI,ic,ia) result(phase)
+
+    use constants
+    use bitglobal
+    use detutils
+
+    implicit none
+
+    integer(is)             :: phase
+
+    integer(ib), intent(in) :: dI(n_int,2)
+    integer(is), intent(in) :: ic,ia
+    integer(is)             :: n,k,i
+
+    ! beta annihilator: all alpha electrons plus the beta electrons
+    ! before ia
+    n=n_alpha_electrons(dI)
+    do i=1,ia-1
+       k=(i-1)/n_bits+1
+       if (btest(dI(k,2),i-1-(k-1)*n_bits)) n=n+1
+    enddo
+
+    ! alpha creator: the alpha electrons before ic
+    do i=1,ic-1
+       k=(i-1)/n_bits+1
+       if (btest(dI(k,1),i-1-(k-1)*n_bits)) n=n+1
+    enddo
+
+    phase=1
+    if (mod(n,2) /= 0) phase=-1
+
+    return
+
+  end function phase_spinflip
   
 !######################################################################
 ! occ_orbs: determines the indices of the occupied alpha and beta

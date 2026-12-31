@@ -850,7 +850,7 @@ contains
           if (ip /= ic .or. ih /= ia) cycle
 
           ! Phase factor
-          phase=phase_slow(d1(:,iket),hlist,plist,maxex,nexci)
+          phase=phase_spinflip(d1(:,iket),ic,ia)
           phasemat(ibra,iket)=dble(phase)
           
        enddo
@@ -1005,7 +1005,7 @@ contains
        patmap2a_plus(pattern)=ioff
 
        ! 2a i>j spin coupling coefficient value
-       spincp_plus(ioff)=1.0d0
+       spincp_plus(ioff)=-1.0d0
 
        ! Update the spincp offset
        ioff=ioff+1
@@ -1413,7 +1413,7 @@ contains
           if (ip /= ic .or. ih /= ia) cycle
 
           ! Phase factor
-          phase=phase_slow(dK(:,iket),hlist,plist,maxex,nexci)
+          phase=phase_spinflip(dK(:,iket),ic,ia)
           phasemat(ibra,iket)=dble(phase)
           
        enddo
@@ -1731,7 +1731,7 @@ contains
           if (ip /= ic .or. ih /= ia) cycle
 
           ! Phase factor
-          phase=phase_slow(dK(:,iket),hlist,plist,maxex,nexci)
+          phase=phase_spinflip(dK(:,iket),ic,ia)
           phasemat(ibra,iket)=dble(phase)
           
        enddo
@@ -2150,8 +2150,9 @@ contains
     ioffm=spincpdim(1)+2*offminus(4)+1
     
     ! N' = 0 coefficient
-    if (imultK == 0) then
-       spincp_minus(ioffm)=1.0d0
+    if (imultK == 1) then
+       spincp_minus(ioffm)=-spincp_plus(ioffp)
+       ioffp=ioffp+1
        ioffm=ioffm+1
     endif
 

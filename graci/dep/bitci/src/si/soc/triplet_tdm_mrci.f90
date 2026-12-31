@@ -102,19 +102,25 @@ contains
          vecK,npairs,Tij,Bmap,Kmap)
 
 !----------------------------------------------------------------------
-! (3) 1H - 1H contributions to the triplet TDMs
+! (3) Ref - 2H contributions to the triplet TDMs
+!----------------------------------------------------------------------
+    call Tij_0h_2h(kval,cfgB,cfgK,csfdimB,csfdimK,nvecB,nvecK,vecB,&
+         vecK,npairs,Tij,Bmap,Kmap)
+
+!----------------------------------------------------------------------
+! (4) 1H - 1H contributions to the triplet TDMs
 !----------------------------------------------------------------------
     call Tij_1h_1h(kval,cfgB,cfgK,csfdimB,csfdimK,nvecB,nvecK,vecB,&
          vecK,npairs,Tij,Bmap,Kmap)
 
 !----------------------------------------------------------------------
-! (4) 2H - 1H contributions to the triplet TDMs
+! (5) 2H - 1H contributions to the triplet TDMs
 !----------------------------------------------------------------------
     call Tij_2h_1h(kval,cfgB,cfgK,csfdimB,csfdimK,nvecB,nvecK,vecB,&
          vecK,npairs,Tij,Bmap,Kmap)
 
 !----------------------------------------------------------------------
-! (5) 2H - 2H contributions to the triplet TDMs
+! (6) 2H - 2H contributions to the triplet TDMs
 !----------------------------------------------------------------------
     call Tij_2h_2h(kval,cfgB,cfgK,csfdimB,csfdimK,nvecB,nvecK,vecB,&
          vecK,npairs,Tij,Bmap,Kmap)
@@ -634,7 +640,7 @@ contains
                 bcoe=vecB(ibcsf,Bindx)
 
                 ! Contribution to the 1-TDM
-                prod=bcoe*bcoe*spincp(ioff)
+                prod=kcoe*bcoe*spincp(ioff)
                 
                 Tij(i1,i1,ipair)=Tij(i1,i1,ipair)+prod
                       
@@ -967,7 +973,7 @@ contains
              call triplet_tdm_batch(&
                   kval,n,ikconf,kconf_full,&
                   ksop_full,knopen,knsp,nbefore,&
-                  cfgB%ncsfs,&              ! bra ncsfs array
+                  cfgK%ncsfs,&              ! bra ncsfs array
                   cfgK%n1E,cfgB%n0h,&       ! no. bra and ket confs
                   cfgK%conf1E,cfgK%sop1E,&  ! bra confs and SOPs
                   cfgK%n1h,cfgK%off1E,&     ! no. bra hole confs and offsets
@@ -984,6 +990,225 @@ contains
     return
     
   end subroutine Tij_0h_1h
+
+!######################################################################
+! Tij_0h_2h: Calculation of the Ref-2I, Ref-2E and Ref-1I1E
+!            contributions to the MRCI triplet TDMs
+!######################################################################
+  subroutine Tij_0h_2h(kval,cfgB,cfgK,csfdimB,csfdimK,nvecB,nvecK,&
+       vecB,vecK,npairs,Tij,Bmap,Kmap)
+
+    use constants
+    use bitglobal
+    use conftype
+    use mrciutils
+    
+    implicit none
+
+    ! Component of the triplet spin tensor operator
+    integer(is), intent(in) :: kval
+
+    ! MRCI configuration derived types
+    type(mrcfg), intent(in) :: cfgB,cfgK
+
+    ! Dimensions
+    integer(is), intent(in) :: csfdimB,csfdimK,nvecB,nvecK,npairs
+
+    ! Eigenvectors
+    real(dp), intent(in)    :: vecB(csfdimB,nvecB)
+    real(dp), intent(in)    :: vecK(csfdimK,nvecK)
+
+    ! 1-TDMs
+    real(dp), intent(inout) :: Tij(nmo,nmo,npairs)
+
+    ! Bra-ket pair to eigenvector mapping arrays
+    integer(is), intent(in) :: Bmap(npairs),Kmap(npairs)
+
+    ! Number of open shells preceding each MO
+    integer(is)             :: nbefore(nmo)
+
+    ! Working arrays
+    integer(ib)             :: kconf_full(n_int,2)
+    integer(ib)             :: ksop_full(n_int,2)
+    
+    ! Everything else
+    integer(is)             :: ikconf,n,nac,nexci,n_int_I
+    integer(is)             :: knsp,knopen
+    logical                 :: transpose
+
+!----------------------------------------------------------------------
+! Contributions ket reference and bra 2I, 2E & 1I1E CSFs
+!----------------------------------------------------------------------
+    n_int_I=cfgK%n_int_I
+
+    ! Work with elements < Bra | T_ij^(1,k) | Ket >
+    transpose=.false.
+
+    ! Loop over ket reference configurations
+    do ikconf=1,cfgK%n0h
+
+       ! Number of open shells in the ket configuration
+       knopen=sop_nopen(cfgK%sop0h(:,:,ikconf),n_int_I)
+       
+       ! Number of ket CSFs
+       knsp=cfgK%ncsfs(knopen)
+
+       ! Ket configuration and SOP in the full MO space
+       kconf_full=0_ib
+       ksop_full=0_ib
+       kconf_full(1:n_int_I,:)=cfgK%conf0h(:,:,ikconf)
+       ksop_full(1:n_int_I,:)=cfgK%sop0h(:,:,ikconf)
+       
+       ! Get the number of open shells preceding each ket conf MO
+       call nobefore(ksop_full,nbefore)
+
+       ! Loop over bra 2-hole configurations
+       do n=1,cfgB%n2h
+
+          ! Number of creation and annihilation operators linking the
+          ! reference and 2-hole configurations
+          nac=n_create_annihilate(cfgK%conf0h(1:n_int_I,:,ikconf), &
+               cfgB%conf2h(1:n_int_I,:,n),n_int_I)
+
+          ! Ket Ref - bra 2I contributions
+          if (nac <= 4 .and. cfgB%n2I > 0 &
+               .and. cfgB%off2I(n) /= cfgB%off2I(n+1)) then
+             call triplet_tdm_batch(&
+                  kval,n,ikconf,kconf_full,ksop_full,&
+                  knopen,knsp,nbefore,&
+                  cfgB%ncsfs,&              ! bra ncsfs array
+                  cfgB%n2I,cfgK%n0h,&       ! no. bra and ket confs
+                  cfgB%conf2I,cfgB%sop2I,&  ! bra confs and SOPs
+                  cfgB%n2h,cfgB%off2I,&     ! no. bra hole confs and offsets
+                  cfgB%csfs2I,cfgK%csfs0h,& ! bra and ket CSF offsets
+                  csfdimB,csfdimK,nvecB,nvecK,&
+                  vecB,vecK,npairs,Tij,Bmap,Kmap,&
+                  cfgB%m2c,transpose)
+          endif
+
+          ! Ket Ref - bra 2E contributions
+          if (nac == 0 .and. cfgB%n2E > 0 &
+               .and. cfgB%off2E(n) /= cfgB%off2E(n+1)) then
+             call triplet_tdm_batch(&
+                  kval,n,ikconf,kconf_full,ksop_full,&
+                  knopen,knsp,nbefore,&
+                  cfgB%ncsfs,&              ! bra ncsfs array
+                  cfgB%n2E,cfgK%n0h,&       ! no. bra and ket confs
+                  cfgB%conf2E,cfgB%sop2E,&  ! bra confs and SOPs
+                  cfgB%n2h,cfgB%off2E,&     ! no. bra hole confs and offsets
+                  cfgB%csfs2E,cfgK%csfs0h,& ! bra and ket CSF offsets
+                  csfdimB,csfdimK,nvecB,nvecK,&
+                  vecB,vecK,npairs,Tij,Bmap,Kmap,&
+                  cfgB%m2c,transpose)
+          endif
+
+          ! Ket Ref - bra 1I1E contributions
+          if (nac <= 2 .and. cfgB%n1I1E > 0 &
+               .and. cfgB%off1I1E(n) /= cfgB%off1I1E(n+1)) then
+             call triplet_tdm_batch(&
+                  kval,n,ikconf,kconf_full,ksop_full,&
+                  knopen,knsp,nbefore,&
+                  cfgB%ncsfs,&              ! bra ncsfs array
+                  cfgB%n1I1E,cfgK%n0h,&        ! no. bra and ket confs
+                  cfgB%conf1I1E,cfgB%sop1I1E,& ! bra confs and SOPs
+                  cfgB%n2h,cfgB%off1I1E,&      ! no. bra hole confs and offsets
+                  cfgB%csfs1I1E,cfgK%csfs0h,&  ! bra and ket CSF offsets
+                  csfdimB,csfdimK,nvecB,nvecK,&
+                  vecB,vecK,npairs,Tij,Bmap,Kmap,&
+                  cfgB%m2c,transpose)
+          endif
+          
+       enddo
+
+    enddo
+
+!----------------------------------------------------------------------
+! Contributions bra reference and ket 2I, 2E & 1I1E CSFs
+!----------------------------------------------------------------------
+    ! Work with elements - < Ket | T_ji^(1,-k) | Bra >
+    transpose=.true.
+
+    ! Loop over ket reference configurations
+    do ikconf=1,cfgB%n0h
+
+       ! Number of open shells in the ket configuration
+       knopen=sop_nopen(cfgB%sop0h(:,:,ikconf),n_int_I)
+       
+       ! Number of ket CSFs
+       knsp=cfgB%ncsfs(knopen)
+
+       ! Ket configuration and SOP in the full MO space
+       kconf_full=0_ib
+       ksop_full=0_ib
+       kconf_full(1:n_int_I,:)=cfgB%conf0h(:,:,ikconf)
+       ksop_full(1:n_int_I,:)=cfgB%sop0h(:,:,ikconf)
+       
+       ! Get the number of open shells preceding each ket conf MO
+       call nobefore(ksop_full,nbefore)
+
+       ! Loop over bra 2-hole configurations
+       do n=1,cfgK%n2h
+
+          ! Number of creation and annihilation operators linking the
+          ! reference and 2-hole configurations
+          nac=n_create_annihilate(cfgB%conf0h(1:n_int_I,:,ikconf), &
+               cfgK%conf2h(1:n_int_I,:,n),n_int_I)
+
+          ! Ket Ref - bra 2I contributions
+          if (nac <= 4 .and. cfgK%n2I > 0 &
+               .and. cfgK%off2I(n) /= cfgK%off2I(n+1)) then
+             call triplet_tdm_batch(&
+                  kval,n,ikconf,kconf_full,ksop_full,&
+                  knopen,knsp,nbefore,&
+                  cfgK%ncsfs,&              ! bra ncsfs array
+                  cfgK%n2I,cfgB%n0h,&       ! no. bra and ket confs
+                  cfgK%conf2I,cfgK%sop2I,&  ! bra confs and SOPs
+                  cfgK%n2h,cfgK%off2I,&     ! no. bra hole confs and offsets
+                  cfgK%csfs2I,cfgB%csfs0h,& ! bra and ket CSF offsets
+                  csfdimK,csfdimB,nvecK,nvecB,&
+                  vecK,vecB,npairs,Tij,Kmap,Bmap,&
+                  cfgK%m2c,transpose)
+          endif
+
+          ! Ket Ref - bra 2E contributions
+          if (nac == 0 .and. cfgK%n2E > 0 &
+               .and. cfgK%off2E(n) /= cfgK%off2E(n+1)) then
+             call triplet_tdm_batch(&
+                  kval,n,ikconf,kconf_full,ksop_full,&
+                  knopen,knsp,nbefore,&
+                  cfgK%ncsfs,&              ! bra ncsfs array
+                  cfgK%n2E,cfgB%n0h,&       ! no. bra and ket confs
+                  cfgK%conf2E,cfgK%sop2E,&  ! bra confs and SOPs
+                  cfgK%n2h,cfgK%off2E,&     ! no. bra hole confs and offsets
+                  cfgK%csfs2E,cfgB%csfs0h,& ! bra and ket CSF offsets
+                  csfdimK,csfdimB,nvecK,nvecB,&
+                  vecK,vecB,npairs,Tij,Kmap,Bmap,&
+                  cfgK%m2c,transpose)
+          endif
+
+          ! Ket Ref - bra 1I1E contributions
+          if (nac <= 2 .and. cfgK%n1I1E > 0 &
+               .and. cfgK%off1I1E(n) /= cfgK%off1I1E(n+1)) then
+             call triplet_tdm_batch(&
+                  kval,n,ikconf,kconf_full,ksop_full,&
+                  knopen,knsp,nbefore,&
+                  cfgK%ncsfs,&              ! bra ncsfs array
+                  cfgK%n1I1E,cfgB%n0h,&        ! no. bra and ket confs
+                  cfgK%conf1I1E,cfgK%sop1I1E,& ! bra confs and SOPs
+                  cfgK%n2h,cfgK%off1I1E,&      ! no. bra hole confs and offsets
+                  cfgK%csfs1I1E,cfgB%csfs0h,&  ! bra and ket CSF offsets
+                  csfdimK,csfdimB,nvecK,nvecB,&
+                  vecK,vecB,npairs,Tij,Kmap,Bmap,&
+                  cfgK%m2c,transpose)
+          endif
+          
+       enddo
+
+    enddo
+          
+    return
+    
+  end subroutine Tij_0h_2h
 
 !######################################################################
 ! Tij_1h_1h: Calculation of the 1I-1I, 1I-1E and 1E-1E contributions
@@ -2272,8 +2497,8 @@ contains
     ! MO index mapping array
     integer(is), intent(in) :: m2c(nmo)
 
-    ! Are we work with
-    ! - < Ket | T_ji^(1,-k) | Bra >
+    ! Are we working with
+    ! (-1)^k < Ket | T_ji^(1,-k) | Bra >
     ! instead of
     ! + < Bra | T_ij^(1,k) | Ket> ?
     logical, intent(in)     :: transpose
@@ -2354,7 +2579,12 @@ contains
                 ! Contribution to the 1-TDM
                 prod=kcoe*bcoe*scc(counter)
                 if (transpose) then
-                   Tij(i,a,ipair)=Tij(i,a,ipair)-prod
+                   ! T_ij^(1,k)^\dagger = (-1)^k T_ji^(1,-k)
+                   if (kval == 0) then
+                      Tij(i,a,ipair)=Tij(i,a,ipair)+prod
+                   else
+                      Tij(i,a,ipair)=Tij(i,a,ipair)-prod
+                   endif
                 else
                    Tij(a,i,ipair)=Tij(a,i,ipair)+prod
                 endif
