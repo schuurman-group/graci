@@ -107,6 +107,22 @@ class Transition(interaction.Interaction):
         self.add_group('bra', [bra], states = [self.final_states])
         self.add_group('ket', [ket], states = [self.init_states])
 
+        # if one side holds spin(-orbit) states and the other is
+        # spin-free, expand the spin-free side into its explicit M_s
+        # components: the dipole operator is spin-free and only
+        # connects equal M_s, so each M_s component must be treated
+        # as a separate state. Intensities are summed over final and
+        # averaged over initial M_s components in print_log.
+        self.ms_expanded = []
+        if self.is_spin_states('bra') and not self.is_spin_states('ket'):
+            self.add_group('ket', [ket], states = [self.init_states],
+                                         spin = True)
+            self.ms_expanded.append('ket')
+        elif self.is_spin_states('ket') and not self.is_spin_states('bra'):
+            self.add_group('bra', [bra], states = [self.final_states],
+                                         spin = True)
+            self.ms_expanded.append('bra')
+
         # write the Cartesian coordinate to the log file
         # (the bra and ket coordinates are constrained to
         # be the same)
@@ -403,9 +419,14 @@ class Transition(interaction.Interaction):
             bst = self.trans_list[it][0]
             kst = self.trans_list[it][1]
 
-            wt, ndo = orbitals.build_ndos(b_rdm(bst, rep=self.representation),
-                                          k_rdm(kst, rep=self.representation),
-                                          basis=basis, mos=self.mos)
+            # the rdm functions are indexed by the states of the
+            # underlying objects, not by M_s-expanded group indices
+            wt, ndo = orbitals.build_ndos(
+                         b_rdm(self.obj_state('bra', bst),
+                                              rep=self.representation),
+                         k_rdm(self.obj_state('ket', kst),
+                                              rep=self.representation),
+                         basis=basis, mos=self.mos)
             ndos.append(ndo)
             wts.append(wt)
 
@@ -424,7 +445,8 @@ class Transition(interaction.Interaction):
                 occ[0::2]    = wt[:npair]
                 occ[1::2]    = wt[-1:-npair-1:-1]
 
-                fname = 'ndo_'+str(kst+1)+'_to_'+str(bst+1)+'_molden'
+                fname = 'ndo_'+self.state_tag('ket', kst)+'_to_'+ \
+                        self.state_tag('bra', bst)+'_molden'
                 orbitals.export_orbitals(fname, self.mol, orbs,
                                 orb_occ=occ, 
                                 orb_dir='Transition.'+str(self.label),
@@ -477,7 +499,8 @@ class Transition(interaction.Interaction):
                 occ[0::2]    =  wt[0,:npair].real
                 occ[1::2]    =  wt[1,:npair].real
 
-                fname = 'nto_'+str(kst+1)+'_to_'+str(bst+1)+'_molden'
+                fname = 'nto_'+self.state_tag('ket', kst)+'_to_'+ \
+                        self.state_tag('bra', bst)+'_molden'
                 orbitals.export_orbitals(fname, self.mol, orbs,
                                 orb_occ=occ, 
                                 orb_dir='Transition.'+str(self.label),
@@ -861,24 +884,76 @@ class Transition(interaction.Interaction):
         return tens
 
     #
+    def obj_state(self, grp_name, g_st):
+        """
+        return the state index in the underlying group object
+        (CI or spin-orbit object) of group state g_st. Only differs
+        from g_st if the group was expanded into M_s components.
+        """
+        if grp_name in getattr(self, 'ms_expanded', []):
+            lbl, st, m = self.get_ci_index(grp_name, g_st)
+            return st
+        return g_st
+
+    #
+    def state_tag(self, grp_name, g_st):
+        """
+        return a 1-based label for group state g_st for file names:
+        'n' or, if the group was expanded into M_s components,
+        'nM<m>' (e.g. '1M-2.0')
+        """
+        if grp_name in getattr(self, 'ms_expanded', []):
+            lbl, st, m = self.get_ci_index(grp_name, g_st)
+            return str(st+1)+'M'+str(m)
+        return str(g_st+1)
+
+    #
+    def state_blocks(self, grp_name):
+        """
+        return a list of [state index, symmetry label, group states]
+        for the states to report on in group grp_name. If the group is
+        a set of spin-free CI states expanded into their M_s
+        components, each entry gathers the 2S+1 components of one CI
+        state. Otherwise each group state is its own entry.
+        """
+        expanded = grp_name in getattr(self, 'ms_expanded', [])
+
+        blocks = []
+        if expanded:
+            for lbl in self.get_ci_lbls(grp_name):
+                ci_obj = self.get_ci_obj(grp_name, lbl)
+                irrlbl = ci_obj.scf.mol.irreplbl
+                for st in self.get_ci_states(grp_name, lbl):
+                    g_ind = self.get_group_index(grp_name, lbl, st)
+                    g_sts = [self.get_states(grp_name)[g] for g in g_ind]
+                    blocks.append([st, irrlbl[ci_obj.state_sym(st)[0]],
+                                   g_sts])
+        else:
+            states = self.get_states(grp_name)
+            syms   = self.get_sym_lbl(grp_name)
+            for i in range(len(states)):
+                blocks.append([states[i], syms[i], [states[i]]])
+
+        return blocks
+
+    #
     def print_log(self, ndo_wts, ndo_orbs):
         """for each initial state, write out a table of
          oscillator strenghts and transition dipole moments"""
 
-        # get the lists of bra ket states
-        ket_states = self.get_states('ket')
-        bra_states = self.get_states('bra')
-
-        # get state symmetries. If not defined, use C1 sym labels
-        bsym_lbl = self.get_sym_lbl('bra')
-        ksym_lbl = self.get_sym_lbl('ket')
+        # get the blocks of bra/ket group states to report on. For a
+        # group that was expanded into M_s components (spin-free CI
+        # states paired with spin-orbit states), each block holds the
+        # 2S+1 components of one spin-free state.
+        ket_blocks = self.state_blocks('ket')
+        bra_blocks = self.state_blocks('bra')
 
         # print a 'transition table' for each initial state
-        for iket in range(len(ket_states)):
-            
+        for kst, ksym, kgrp in ket_blocks:
+
             # shift state indices from 0..n-1 to 1..n
-            init_st   = ket_states[iket]+1
-            init_sym  = ksym_lbl[iket]
+            init_st   = kst+1
+            init_sym  = ksym
             final_st  = []
             final_sym = []
             exc_ener  = []
@@ -886,33 +961,54 @@ class Transition(interaction.Interaction):
             mu        = []
             promo_num = []
 
-            for ibra in range(len(bra_states)):
+            for bst, bsym, bgrp in bra_blocks:
 
-                # if [iket,ibra] not in trans_list, continue to
-                # next pair
-                try:
-                    indx = self.trans_list.index([bra_states[ibra], 
-                                                  ket_states[iket]])
-                except:
+                # transitions between the components in each block:
+                # (indx, bra group state, ket group state)
+                comps = []
+                for k_g in kgrp:
+                    for b_g in bgrp:
+                        try:
+                            comps.append([self.trans_list.index([b_g,
+                                                         k_g]), b_g, k_g])
+                        except ValueError:
+                            continue
+                if len(comps) == 0:
                     continue
 
-                # shift state indices from 0..n-1 to 1..n
-                final_st.append(bra_states[ibra]+1)
-                final_sym.append(bsym_lbl[ibra])
-                exc_ener.append(self.get_energy('bra', bra_states[ibra]) - 
-                                self.get_energy('ket', ket_states[iket])) 
-                osc_str[0].append(self.oscstr['f0iso_l'][indx])
-                osc_str[1].append(self.oscstr['f2iso_l'][indx])
-                osc_str[2].append(self.oscstr['f0iso_v'][indx])
-                osc_str[3].append(self.oscstr['f2iso_v'][indx])
-                osc_str[4].append(self.oscstr['f0_v'][:,indx])
+                # intensities are summed over the final components
+                # and averaged over the initial components
+                nk   = len(kgrp)
+                inds = [c[0] for c in comps]
 
-                mu.append(np.real(self.multipole['e_dipole_l'][:,indx]))
+                # shift state indices from 0..n-1 to 1..n
+                final_st.append(bst+1)
+                final_sym.append(bsym)
+                exc_ener.append(self.get_energy('bra', comps[0][1]) -
+                                self.get_energy('ket', comps[0][2]))
+                osc_str[0].append(np.sum(self.oscstr['f0iso_l'][inds])/nk)
+                osc_str[1].append(np.sum(self.oscstr['f2iso_l'][inds])/nk)
+                osc_str[2].append(np.sum(self.oscstr['f0iso_v'][inds])/nk)
+                osc_str[3].append(np.sum(self.oscstr['f2iso_v'][inds])/nk)
+                osc_str[4].append(np.sum(self.oscstr['f0_v'][:,inds],
+                                                         axis=1)/nk)
+
+                if len(inds) == 1:
+                    mu.append(np.real(
+                              self.multipole['e_dipole_l'][:,inds[0]]))
+                else:
+                    # several components contribute: report the
+                    # root-mean-square transition dipole consistent
+                    # with the reported oscillator strength
+                    mu2 = np.sum(np.abs(
+                     self.multipole['e_dipole_l'][:,inds])**2, axis=1)/nk
+                    mu.append(np.sqrt(mu2))
 
                 # this check on the NDOs could be made stronger..
-                pa, pd = orbitals.promotion_numbers(ndo_wts[indx],
-                                                    ndo_orbs[indx])
-                promo_num.append([pa,pd])
+                pn = [orbitals.promotion_numbers(ndo_wts[i], ndo_orbs[i])
+                                                          for i in inds]
+                promo_num.append([np.mean([p[0] for p in pn]),
+                                  np.mean([p[1] for p in pn])])
 
             # print a 'transition table' for each initial state
             if len(final_st) > 0:
