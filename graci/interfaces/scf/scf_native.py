@@ -83,8 +83,11 @@ def check_input(scf_obj, mf):
         if abs(omega) > 1e-12:
             unsupported.append('range-separated functionals')
     if len(unsupported) > 0:
-        sys.exit('\n $scf backend = native does not support: ' +
-                 ', '.join(unsupported) + '\n')
+        # (PySCF's SCF has no gradient in GRaCI)
+        hint = '' if scf_obj.gradient else \
+               '\n Set backend = pyscf in the $scf section to use PySCF\'s SCF.'
+        sys.exit('\n $scf backend = native (the default) does not support: ' +
+                 ', '.join(unsupported) + hint + '\n')
 
 
 def libxc_components(xc):
@@ -141,8 +144,9 @@ def df_tensor(mf):
     wdf.build()
     cderi = getattr(wdf, '_cderi', None)
     if not isinstance(cderi, np.ndarray):
-        sys.exit('\n $scf backend = native: the DF tensor does not fit in '
-                 'memory\n')
+        sys.exit('\n $scf backend = native (the default): the DF tensor does '
+                 'not fit in memory\n backend = pyscf in the $scf section '
+                 'keeps it on disk\n')
     return cderi
 
 

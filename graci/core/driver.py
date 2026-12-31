@@ -78,7 +78,7 @@ class Driver:
             # the derivative-integral kernels of the MRSF gradients
             libs.lib_load('scf')
 
-        # native SCF backend
+        # native SCF backend (the default)
         if any(str(getattr(obj, 'backend', 'pyscf')).lower() == 'native'
                for obj in scf_objs):
             libs.lib_load('scf')

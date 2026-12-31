@@ -47,6 +47,21 @@ nuclear derivatives; $scf keywords grid_level, grid_partition
 (delaunay | becke), grid_step, grid_adjust, grid_shells). libscf links the libxc and
 libcint shipped with the installed PySCF.
 
+## SCF backend
+The SCF of a $scf section runs with GRaCI's own library libscf
+(backend = native, the default): RHF/ROHF and RKS/ROKS with LDA, GGA and
+global hybrid functionals, density fitting, and DIIS. backend = pyscf
+uses the SCF of PySCF instead. It is needed for cosmo, x2c, integrals
+without density fitting (use_df = False), chk_stable, lvl_shift,
+damp_fac, a diag_method other than cdiis, and meta-GGA, range-separated
+or non-local functionals; GRaCI stops with a message that says so if one
+of these is used with the native backend. The native backend also keeps
+the density-fitting tensor in memory, where PySCF can put it on disk.
+Nuclear gradients of the SCF energy ($scf gradient, $geomopt) need the
+native backend. The energies of the two agree to within the convergence
+threshold of the SCF. A calculation that is restarted from a checkpoint
+file keeps the backend that is stored in it.
+
 ## Point-group symmetry and the orientation of the molecule
 With use_sym = True (or sym_grp) in the $molecule section the molecule is
 moved into the standard orientation of its point group before anything
@@ -68,7 +83,7 @@ symmetric molecule is oriented in the input (for point groups with one
 symmetry axis a dependence on the orientation about that axis remains,
 of the size of the grid error, about 1e-6 Hartree).
 
-With $scf backend = native and a point group, the XC quadrature of the
+With a point group and the native SCF backend, the XC quadrature of the
 SCF and of its nuclear gradient runs on the symmetry-unique grid points
 (one point of every orbit of the group, up to 8 times fewer points).
 $scf grid_symmetry = false uses the full grid instead (the results

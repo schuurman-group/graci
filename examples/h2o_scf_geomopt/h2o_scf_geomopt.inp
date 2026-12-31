@@ -1,5 +1,6 @@
 # Analytic nuclear gradient of the SCF ground state and geometry
-# optimisation of water (PBE0/def2-SVP) with the native SCF backend.
+# optimisation of water (PBE0/def2-SVP) with the native SCF backend (the
+# default).
 #
 # $scf gradient = true computes the gradient of the SCF energy after
 # convergence (backend = native only: RHF/ROHF and RKS/ROKS with LDA, GGA
@@ -57,7 +58,6 @@ $scf section
  charge   = 0
  mult     = 1
  xc       = pbe0
- backend  = native
  gradient = true
 $end
 

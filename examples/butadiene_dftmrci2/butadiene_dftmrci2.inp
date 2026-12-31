@@ -14,7 +14,6 @@ $molecule section
 $end
 
 $scf section
- backend = native
  charge = 0
  mult   = 1
  xc     = qtp17

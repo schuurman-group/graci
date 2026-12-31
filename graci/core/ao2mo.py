@@ -1,8 +1,8 @@
 """
 The Ao2mo object and its associated functions.
 
-With a point group and the native SCF ($scf backend = native, jk_symmetry)
-the MO integrals are made from the symmetry-blocked DF tensor of the library
+With a point group and the native SCF (the default backend, jk_symmetry) the
+MO integrals are made from the symmetry-blocked DF tensor of the library
 libscf and stay blocked (BlockedTensor): only the elements whose auxiliary
 function belongs to the product of the irreps of the two orbitals exist.
 bitci reads them from a file in a compact format (integral method 'df_sym'),

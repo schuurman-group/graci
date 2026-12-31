@@ -85,8 +85,11 @@ class Scf:
         self.guess_label    = None
         self.direct_scf     = True
         self.chk_stable     = [False, False]
-        # SCF engine: 'pyscf' or 'native' (GRaCI's libscf)
-        self.backend        = 'pyscf'
+        # SCF engine: 'native' (GRaCI's libscf, default) or 'pyscf' (needed
+        # for what scf_native.check_input lists: cosmo, x2c, conventional
+        # integrals, chk_stable, other convergence methods than cdiis,
+        # meta-GGA and range-separated functionals)
+        self.backend        = 'native'
         # memory (GB) for the AO-value cache of the native backend
         self.mem_budget     = 2.0
         # nuclear gradient of the SCF energy (native backend only), with
@@ -202,7 +205,7 @@ class Scf:
         backend = str(self.backend).lower()
         if backend not in ('pyscf', 'native'):
             sys.exit('\n $scf backend = '+str(self.backend)+
-                     ' not recognised (pyscf | native)\n')
+                     ' not recognised (native | pyscf)\n')
         if self.gradient and backend != 'native':
             sys.exit('\n $scf gradient = true needs backend = native\n')
         self.grad, self.grad_info = None, None
@@ -597,7 +600,9 @@ class Scf:
         the (omega, alpha, hyb) coefficients of the functional
         """
         dm = mf.make_rdm1()
-        f  = mf.get_fock(dm=dm)
+        # the method of the class: lvl_shift replaces that of the object by
+        # a function that needs all its arguments
+        f  = type(mf).get_fock(mf, dm=dm)
         fa = getattr(f, 'focka', None)
         if fa is None:
             fa = fb = np.asarray(f)

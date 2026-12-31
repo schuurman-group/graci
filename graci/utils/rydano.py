@@ -93,6 +93,9 @@ class Rydano():
         ion_scf.mult     = self.mult
         ion_scf.charge   = self.charge
         ion_scf.verbose  = False 
+        # PySCF whatever the backend of the $scf sections: the Rydberg
+        # basis set must not depend on it
+        ion_scf.backend  = 'pyscf'
         ion_scf.do_ao2mo = False
         ion_scf.print_orbitals = False
 

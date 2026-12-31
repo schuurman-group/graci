@@ -221,6 +221,11 @@ def read(grp_name, build_subobj=True, make_mol=True,
     # imported above
     Chkpt_obj = getattr(globals()[obj_class.lower()], obj_class)()
 
+    # files written before the native SCF existed do not name the backend:
+    # their orbitals are PySCF's
+    if obj_class == 'Scf' and 'backend' not in class_grp.attrs:
+        Chkpt_obj.backend = 'pyscf'
+
     # first set the class variables that are saved as attributes
     for name, attr in class_grp.attrs.items():
 
