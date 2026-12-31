@@ -1019,8 +1019,12 @@ contains
        ! Loop over ket CSFs (reference space CSFs)
        do ikcsf=kcsfs(kconf),kcsfs(kconf+1)-1
 
-          ! Cycle if the ket CSF coefficient is tiny
-          if (abs(vec0(ikcsf,j)) < epshij) cycle
+          ! Skip the ket CSF if its coefficient is tiny, moving the
+          ! counter past its block of matrix elements
+          if (abs(vec0(ikcsf,j)) < epshij) then
+             counter=counter+bcsfs(bconf+1)-bcsfs(bconf)
+             cycle
+          endif
           
           ! Loop over bra CSFs (FOIS CSFs)
           do ibcsf=bcsfs(bconf),bcsfs(bconf+1)-1
