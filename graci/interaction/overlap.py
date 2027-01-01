@@ -10,7 +10,6 @@ import graci.core.params as params
 import graci.interaction.interaction as interaction
 import graci.interfaces.bitci.bitwf_init as bitwf_init
 import graci.interfaces.bitci.wf_overlap as wf_overlap
-import graci.interfaces.mrsf.mrsf_overlap as mrsf_overlap
 import graci.io.output as output
 
 class Overlap(interaction.Interaction):
@@ -29,8 +28,8 @@ class Overlap(interaction.Interaction):
         self.norm_thresh    = 0.999
         self.det_thresh     = 1e-6
         self.representation = 'adiabatic'
-        # MRSF-TDDFT overlaps: 'exact' (determinant-factorised, no
-        # truncation) or 'tlf0' | 'tlf1' | 'tlf2' (truncated Leibniz formula)
+        # MRSF-TDDFT overlaps: 'exact' (no truncation) or, for variant =
+        # mrsf, 'tlf0' | 'tlf1' | 'tlf2' (truncated Leibniz formula)
         self.mrsf_method    = 'exact'
         # align the ket MOs to the bra MOs within each orbital class
         # (orthogonal Procrustes) before evaluating MRSF overlaps
@@ -234,17 +233,14 @@ class Overlap(interaction.Interaction):
         ket = self.get_ci_obj('ket', k_lbl)
 
         if hasattr(bra, 'overlap_sym'):
-            # MRSF-TDDFT: determinant-factorised overlaps in the MRSF library
+            # MRSF-TDDFT: overlaps in the MRSF library
             if self.verbose:
-                output.print_message('MRSF-TDDFT overlaps, method: '
+                output.print_message(bra.method_name() + ' overlaps, method: '
                                      + self.mrsf_method + ', MO alignment: '
                                      + str(self.mrsf_align))
-            overlap_list, ierr = bra.overlap_sym(ket, ci_trans_sym,
-                                                 self.mrsf_method,
-                                                 self.mrsf_align)
-            if ierr in mrsf_overlap.warning_codes:
-                output.print_message('WARNING: '
-                                     + mrsf_overlap.warning_codes[ierr])
+            overlap_list = bra.overlap_sym(ket, ci_trans_sym,
+                                           self.mrsf_method,
+                                           self.mrsf_align)
         else:
             # extract the determinant representation of the wave functions
             self.bra_wfunit, self.ket_wfunit = wf_overlap.extract(bra, ket)

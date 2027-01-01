@@ -1,9 +1,9 @@
 """
 Overlaps between MRSF-TDDFT states of two geometries through the libmrsf
-overlap module (determinant factorisation; exact two-index determinants
-or the truncated Leibniz formula of Lee, Kim, Lee, Choi, JCTC 15, 882
-(2019)). PySCF supplies the AO overlap matrix between the two molecules;
-everything else is evaluated in the library.
+overlap module: exact overlaps (MRSF-TDDFT and CV-MRSF-TDDFT) or, for
+MRSF-TDDFT only, the truncated Leibniz formula of Lee, Kim, Lee, Choi,
+JCTC 15, 882 (2019). PySCF supplies the AO overlap matrix between the two
+molecules; everything else is evaluated in the library.
 """
 import sys
 import numpy as np
@@ -13,8 +13,12 @@ import graci.core.libs as libs
 methods = {'exact': 0, 'tlf0': 1, 'tlf1': 2, 'tlf2': 3}
 
 
-# non-fatal library return codes
-warning_codes = {2: 'near-singular core/hole MO overlap block; explicit minors used'}
+def _ncols(x, nC, nocca, nvirb, text):
+    """columns of the amplitude vectors x (xdim, n): nocca (MRSF) or nocca + 4 nC (CV-MRSF)"""
+    if x.shape[0] not in (nvirb*nocca, nvirb*(nocca + 4*nC)):
+        sys.exit(text + ' have ' + str(x.shape[0]) + ' elements; expected '
+                 + str(nvirb*nocca) + ' (mrsf) or ' + str(nvirb*(nocca + 4*nC)) + ' (cv-mrsf)')
+    return x.shape[0] // nvirb
 
 
 def state_overlap(Sao, Cb, Ck, occ_b, occ_k, mult, xb, xk, method='exact', align=True):
@@ -24,10 +28,10 @@ def state_overlap(Sao, Cb, Ck, occ_b, occ_k, mult, xb, xk, method='exact', align
     matrix between the two geometries; occ_b/occ_k the reference
     occupations; align: align the ket MOs to the bra MOs within each
     orbital class (orthogonal Procrustes rotations from the MO overlap
-    blocks, ket amplitudes transformed accordingly). Returns (S, ierr):
-    ierr 0 ok, 1 orbital-class mismatch, 2 explicit minors used
-    (near-singular core/hole block), 3 bad method, 4 SVD failure in the
-    alignment, 8 invalid amplitude dimension."""
+    blocks, ket amplitudes transformed accordingly); only the TLF overlaps
+    depend on it. Returns (S, ierr): ierr 0 ok, 1 orbital-class mismatch,
+    3 bad method, 4 SVD failure, 8 invalid amplitude dimension, 9 TLF
+    overlaps requested for CV-MRSF vectors."""
     if method not in methods:
         sys.exit('MRSF overlaps: unknown method ' + str(method) + ' (exact|tlf0|tlf1|tlf2)')
     Cb = np.asfortranarray(Cb, dtype=np.float64)
@@ -42,13 +46,8 @@ def state_overlap(Sao, Cb, Ck, occ_b, occ_k, mult, xb, xk, method='exact', align
     occ_k = np.asfortranarray(occ_k, dtype=np.float64)
     nC = int(np.sum(np.abs(occ_b - 2.0) < 1.0e-6))
     nocca, nvirb = nC + 2, nmo - nC
-    ncol = []
-    for side, x in (('bra', xb), ('ket', xk)):
-        n = x.shape[0] // nvirb
-        if x.shape[0] != nvirb*nocca:
-            sys.exit('MRSF overlaps: the ' + side + ' amplitude vectors have ' + str(x.shape[0])
-                     + ' elements; expected ' + str(nvirb*nocca))
-        ncol.append(n)
+    ncol = [_ncols(x, nC, nocca, nvirb, 'MRSF overlaps: the ' + side + ' amplitude vectors')
+            for side, x in (('bra', xb), ('ket', xk))]
     S = np.zeros((nb, nk), dtype=np.float64, order='F')
     args = (nao_b, nao_k, nmo, occ_b, occ_k, int(mult), methods[method], int(bool(align)), nb, nk,
             ncol[0], ncol[1], Cb, Ck, Sao, xb, xk, S, 0)
@@ -61,8 +60,8 @@ def align_vectors(Sao, Cb, Ck, occ_b, occ_k, mult, mode, xk):
     geometry (MOs Ck) to the present MOs Cb: the ket MOs are aligned to the
     bra MOs within the orbital classes (orthogonal Procrustes rotations of
     the MO overlap blocks) and the vectors are transformed accordingly.
-    mode 0: compressed amplitude vectors; mode 1: Z-vector-type matrices in
-    the (nvirb, nocca) layout (no reference sign). Sao (nao_b, nao_k) is
+    mode 0: amplitude vectors (MRSF or CV-MRSF); mode 1: Z-vector-type
+    matrices in the (nvirb, nocca) layout (no reference sign). Sao (nao_b, nao_k) is
     the AO overlap matrix between the two geometries. Returns
     (aligned vectors, dmin (3) = smallest aligned diagonal MO overlap of the
     core, SOMO and virtual classes, ierr: 0 ok, 1 class mismatch, 4 SVD
@@ -78,10 +77,7 @@ def align_vectors(Sao, Cb, Ck, occ_b, occ_k, mult, mode, xk):
     occ_k = np.asfortranarray(occ_k, dtype=np.float64)
     nC = int(np.sum(np.abs(occ_k - 2.0) < 1.0e-6))
     nocca, nvirb = nC + 2, nmo - nC
-    ncol = xk.shape[0] // nvirb
-    if xk.shape[0] != nvirb*nocca:
-        sys.exit('MRSF warm start: the vectors have ' + str(xk.shape[0]) + ' elements; expected '
-                 + str(nvirb*nocca))
+    ncol = _ncols(xk, nC, nocca, nvirb, 'MRSF warm start: the vectors')
     dmin = np.zeros(3, dtype=np.float64)
     args = (nao_b, nao_k, nmo, occ_b, occ_k, int(mult), int(mode), nk, ncol,
             Cb, Ck, Sao, xk, dmin, 0)
@@ -106,7 +102,7 @@ def overlap(bra, ket, trans_list, method='exact', align=True, rep='adiabatic'):
         for bi in range(nirr_bra):
             for ki in range(nirr_ket):
                 out[bi][ki] = np.zeros(len(trans_list[bi][ki]))
-        return out, 0
+        return out
     Sao = gto.intor_cross('int1e_ovlp', bra.scf.mol.mol_obj, ket.scf.mol.mol_obj)
     Cb, Ck = np.asarray(bra.mos), np.asarray(ket.mos)
     # all requested states of both objects in one library call
@@ -134,6 +130,8 @@ def overlap(bra, ket, trans_list, method='exact', align=True, rep='adiabatic'):
         sys.exit('MRSF overlaps: SVD failure in the MO alignment')
     if ierr == 8:
         sys.exit('MRSF overlaps: inconsistent amplitude dimensions')
+    if ierr == 9:
+        sys.exit('MRSF overlaps: CV-MRSF-TDDFT states have exact overlaps only')
     for bi in range(nirr_bra):
         for ki in range(nirr_ket):
             pairs = trans_list[bi][ki]
@@ -141,4 +139,4 @@ def overlap(bra, ket, trans_list, method='exact', align=True, rep='adiabatic'):
             for n, (bst, kst) in enumerate(pairs):
                 vals[n] = S[boff[bi] + bst, koff[ki] + kst]
             out[bi][ki] = vals
-    return out, ierr
+    return out

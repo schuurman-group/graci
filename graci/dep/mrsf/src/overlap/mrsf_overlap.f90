@@ -1,9 +1,9 @@
 !**********************************************************************
 ! mrsf_overlap: overlaps <Psi_I|Psi'_J> between MRSF-TDDFT states of two
 ! geometries (bra, ket), by determinant factorisation (Lee, Kim, Lee,
-! Choi, JCTC 15, 882 (2019)) with the two-index determinants evaluated
-! either exactly (adjugate / Schur-complement / Jacobi identities of the
-! MO overlap matrix) or by the truncated Leibniz formula TLF(0/1/2).
+! Choi, JCTC 15, 882 (2019)): exact overlaps (see mrsf_ovlexact; also for
+! CV-MRSF-TDDFT states) or, for MRSF-TDDFT, the two-index determinants by
+! the truncated Leibniz formula TLF(0/1/2), which is described here.
 !
 ! Determinants are taken in the canonical form (alpha MOs ascending,
 ! then beta MOs ascending). With R+ = |C Cbar O1 O2|, R- = |C Cbar O1bar
@@ -32,6 +32,8 @@ module mrsf_overlap
   use mrsf_io
   use mrsf_space, only: classify_orbitals
   use mrsf_density_mod, only: expand_one
+  use mrsf_cvsets
+  use mrsf_ovlexact
 
   implicit none
 
@@ -45,14 +47,15 @@ contains
 ! of the bra/ket MOs; method: 0 exact, 1/2/3 = TLF(0/1/2); align: 1 =
 ! align the ket MOs to the bra MOs within each orbital class (C, O, V)
 ! by orthogonal Procrustes rotations of the MO overlap blocks (the ket
-! amplitudes are transformed accordingly, so the exact overlaps are
-! unchanged and the TLF expansions become valid when the orbitals are
-! reordered, sign-flipped or mixed between the two calculations);
-! ncolb/ncolk: columns of the bra/ket vectors (nocca for MRSF);
+! amplitudes are transformed accordingly), which makes the TLF expansions
+! valid when the orbitals are reordered, sign-flipped or mixed between
+! the two calculations; the exact overlaps do not depend on it;
+! ncolb/ncolk: columns of the bra/ket vectors: nocca (MRSF) or nocca +
+! 4 nC (CV-MRSF, exact overlaps only);
 ! xb(nvirb*ncolb,nb), xk(nvirb*ncolk,nk): compressed amplitudes
 ! (particle fastest); S(nb,nk) out. ierr: 0 ok, 1 class mismatch,
-! 2 singular core/hole block (explicit minors used), 3 unknown method,
-! 4 SVD failure, 8 invalid column count.
+! 3 unknown method, 4 SVD failure, 8 invalid column count, 9 no TLF
+! overlaps for CV-MRSF.
 !######################################################################
   subroutine state_overlap(nao_b, nao_k, nmo, occ_b, occ_k, mult, method, align, nb, nk, ncolb, ncolk, &
        Cb, Ck, Sao, xb, xk, S, ierr)
@@ -64,6 +67,7 @@ contains
     integer(is), intent(out) :: ierr
 
     integer(is), allocatable :: hb(:), pb(:), hk(:), pk(:)
+    real(dp), allocatable :: M(:,:)
     integer(is) :: ncb, nvb, nck, nvk, io1b, io2b, io1k, io2k, nocca, nvirb
     real(dp) :: t0
 
@@ -82,12 +86,21 @@ contains
     endif
     nocca = ncb + 2
     nvirb = nvb + 2
-    if (ncolb /= nocca .or. ncolk /= nocca) then
+    if (all(ncolb /= (/ nocca, nocca + nset_cv*ncb /)) .or. all(ncolk /= (/ nocca, nocca + nset_cv*nck /))) then
        ierr = 8
        return
     endif
-    call overlap_core(nao_b, nao_k, nmo, ncb, nocca, nvirb, hb, pb, hk, pk, mult, method, align, &
-         nb, nk, Cb, Ck, Sao, xb, xk, S, ierr)
+    if (method > 0 .and. max(ncolb, ncolk) > nocca) then
+       ierr = 9
+       return
+    endif
+    allocate(M(nmo,nmo))
+    call mo_overlap(nao_b, nao_k, nmo, Cb, Ck, Sao, M)
+    if (method == 0) then
+       call overlap_exact(nmo, ncb, nocca, nvirb, hb, pb, hk, pk, mult, nb, nk, ncolb, ncolk, M, xb, xk, S, ierr)
+    else
+       call overlap_tlf(nmo, ncb, nocca, nvirb, hb, pb, hk, pk, mult, method, align, nb, nk, M, xb, xk, S, ierr)
+    endif
     deallocate(hb, pb, hk, pk)
     time_ovl = time_ovl + wall_time() - t0
     novl_calls = novl_calls + 1
@@ -95,31 +108,41 @@ contains
   end subroutine state_overlap
 
 !######################################################################
-! overlap_core
+! mo_overlap: M = Cb^T Sao Ck (bra rows, ket columns)
 !######################################################################
-  subroutine overlap_core(nao_b, nao_k, nmo, nc, nocca, nvirb, hb, pb, hk, pk, mult, method, align, &
-       nb, nk, Cb, Ck, Sao, xb, xk, S, ierr)
+  subroutine mo_overlap(nao_b, nao_k, nmo, Cb, Ck, Sao, M)
 
-    integer(is), intent(in)    :: nao_b, nao_k, nmo, nc, nocca, nvirb, mult, method, align, nb, nk
+    integer(is), intent(in) :: nao_b, nao_k, nmo
+    real(dp), intent(in)    :: Cb(nao_b,nmo), Ck(nao_k,nmo), Sao(nao_b,nao_k)
+    real(dp), intent(out)   :: M(nmo,nmo)
+    real(dp), allocatable   :: tmp(:,:)
+
+    allocate(tmp(nao_b,nmo))
+    call dgemm('N','N', nao_b, nmo, nao_k, 1.0_dp, Sao, nao_b, Ck, nao_k, 0.0_dp, tmp, nao_b)
+    call dgemm('T','N', nmo, nmo, nao_b, 1.0_dp, Cb, nao_b, tmp, nao_b, 0.0_dp, M, nmo)
+    deallocate(tmp)
+
+  end subroutine mo_overlap
+
+!######################################################################
+! overlap_tlf: truncated Leibniz formula (M is overwritten if align = 1)
+!######################################################################
+  subroutine overlap_tlf(nmo, nc, nocca, nvirb, hb, pb, hk, pk, mult, method, align, nb, nk, M, xb, xk, S, ierr)
+
+    integer(is), intent(in)    :: nmo, nc, nocca, nvirb, mult, method, align, nb, nk
     integer(is), intent(in)    :: hb(nocca), pb(nvirb), hk(nocca), pk(nvirb)
-    real(dp), intent(in)       :: Cb(nao_b,nmo), Ck(nao_k,nmo), Sao(nao_b,nao_k)
+    real(dp), intent(inout)    :: M(nmo,nmo)
     real(dp), intent(in)       :: xb(nvirb*nocca,nb), xk(nvirb*nocca,nk)
     real(dp), intent(out)      :: S(nb,nk)
     integer(is), intent(inout) :: ierr
 
-    real(dp), allocatable :: M(:,:), tmp(:,:), Sa(:,:), Sb(:,:), T(:,:), U(:,:)
+    real(dp), allocatable :: Sa(:,:), Sb(:,:), T(:,:), U(:,:)
     real(dp), allocatable :: Ap(:,:,:), Am(:,:,:), Bp(:,:,:), Bm(:,:,:)
     real(dp), allocatable :: Zp(:,:,:), Zm(:,:,:), Yp(:,:,:), Ym(:,:,:)
     real(dp), allocatable :: Wp(:,:,:), Wm(:,:,:), Qp(:,:,:), Qm(:,:,:)
     real(dp), allocatable :: Uh(:,:), Up(:,:), Xe(:,:), Xt(:,:)
     real(dp) :: sgn_o
     integer(is) :: v, nz, nw, info
-
-    ! MO overlap matrix M = Cb^T Sao Ck (bra rows, ket columns)
-    allocate(M(nmo,nmo), tmp(nao_b,nmo))
-    call dgemm('N','N', nao_b, nmo, nao_k, 1.0_dp, Sao, nao_b, Ck, nao_k, 0.0_dp, tmp, nao_b)
-    call dgemm('T','N', nmo, nmo, nao_b, 1.0_dp, Cb, nao_b, tmp, nao_b, 0.0_dp, M, nmo)
-    deallocate(tmp)
 
     ! alignment of the ket MOs to the bra MOs within the classes: M -> M U,
     ! ket amplitudes X~ -> det(U_O) U_P^T X~ U_H
@@ -129,18 +152,14 @@ contains
        call align_ket(nmo, nc, nocca, nvirb, hb, pb, hk, pk, M, Uh, Up, sgn_o, info)
        if (info /= 0) then
           ierr = 4
-          deallocate(M, Uh, Up)
+          deallocate(Uh, Up)
           return
        endif
     endif
 
     ! two-index blocks
     allocate(Sa(nocca,nocca), Sb(nvirb,nvirb), T(nocca,nvirb), U(nvirb,nocca))
-    if (method == 0) then
-       call blocks_exact(nmo, nc, nocca, nvirb, hb, pb, hk, pk, M, Sa, Sb, T, U, ierr)
-    else
-       call blocks_tlf(nmo, nc, nocca, nvirb, hb, pb, hk, pk, M, method-1, Sa, Sb, T, U)
-    endif
+    call blocks_tlf(nmo, nc, nocca, nvirb, hb, pb, hk, pk, M, method-1, Sa, Sb, T, U)
 
     ! phase-absorbed amplitude families
     allocate(Ap(nvirb,nocca,nb), Am(nvirb,nocca,nb), Bp(nvirb,nocca,nk), Bm(nvirb,nocca,nk))
@@ -188,9 +207,9 @@ contains
     call dgemm('T','N', nb, nk, nw, 1.0_dp, Wm, nw, Qp, nw, 1.0_dp, S, nb)
     deallocate(Wp, Wm, Qp, Qm)
 
-    deallocate(Ap, Am, Bp, Bm, Sa, Sb, T, U, M, Uh, Up)
+    deallocate(Ap, Am, Bp, Bm, Sa, Sb, T, U, Uh, Up)
 
-  end subroutine overlap_core
+  end subroutine overlap_tlf
 
 !######################################################################
 ! families: A+ and A- (nvirb x nocca) of one compressed vector
@@ -357,300 +376,8 @@ contains
   end subroutine sort_list
 
 !######################################################################
-! det_sub: determinant of M[rows, cols] (n x n) by LU
+! remove_one: list a without its k-th element
 !######################################################################
-  function det_sub(nmo, M, n, rows, cols) result(d)
-    integer(is), intent(in) :: nmo, n, rows(n), cols(n)
-    real(dp), intent(in)    :: M(nmo,nmo)
-    real(dp) :: d
-    real(dp), allocatable :: A(:,:)
-    integer(is), allocatable :: ipiv(:)
-    integer(is) :: i, j, info
-    if (n == 0) then
-       d = 1.0_dp
-       return
-    endif
-    allocate(A(n,n), ipiv(n))
-    do j = 1, n
-       do i = 1, n
-          A(i,j) = M(rows(i), cols(j))
-       enddo
-    enddo
-    call dgetrf(n, n, A, n, ipiv, info)
-    d = 1.0_dp
-    if (info > 0) then
-       d = 0.0_dp
-    else
-       do i = 1, n
-          d = d*A(i,i)
-          if (ipiv(i) /= i) d = -d
-       enddo
-    endif
-    deallocate(A, ipiv)
-  end function det_sub
-
-!######################################################################
-! lu_inverse: determinant and inverse of A (n x n); info /= 0 on failure
-!######################################################################
-  subroutine lu_inverse(n, A, detA, Ainv, info)
-    integer(is), intent(in)  :: n
-    real(dp), intent(in)     :: A(n,n)
-    real(dp), intent(out)    :: detA, Ainv(n,n)
-    integer(is), intent(out) :: info
-    integer(is), allocatable :: ipiv(:)
-    real(dp), allocatable :: work(:)
-    integer(is) :: i
-    detA = 1.0_dp
-    info = 0
-    if (n == 0) return
-    allocate(ipiv(n), work(n*n))
-    Ainv = A
-    call dgetrf(n, n, Ainv, n, ipiv, info)
-    if (info == 0) then
-       do i = 1, n
-          detA = detA*Ainv(i,i)
-          if (ipiv(i) /= i) detA = -detA
-       enddo
-       call dgetri(n, Ainv, n, ipiv, work, n*n, info)
-    endif
-    deallocate(ipiv, work)
-  end subroutine lu_inverse
-
-!######################################################################
-! blocks_exact: Sa, Sb, T, U from the inverses of the hole block
-! M[Hs,Hs'] and the core block M[Cs,Cs'] (sorted MO lists)
-!######################################################################
-  subroutine blocks_exact(nmo, nc, nocca, nvirb, hb, pb, hk, pk, M, Sa, Sb, T, U, ierr)
-
-    integer(is), intent(in)    :: nmo, nc, nocca, nvirb, hb(nocca), pb(nvirb), hk(nocca), pk(nvirb)
-    real(dp), intent(in)       :: M(nmo,nmo)
-    real(dp), intent(out)      :: Sa(nocca,nocca), Sb(nvirb,nvirb), T(nocca,nvirb), U(nvirb,nocca)
-    integer(is), intent(inout) :: ierr
-
-    integer(is), allocatable :: Hsb(:), Hsk(:), Csb(:), Csk(:), posHb(:), posHk(:), qCb(:), qCk(:)
-    integer(is), allocatable :: qCOb(:), qCOk(:)
-    real(dp), allocatable :: A(:,:), Ainv(:,:), Cc(:,:), Cinv(:,:), X1(:,:), X2(:,:)
-    real(dp), allocatable :: MPC(:,:), MCP(:,:), MPP(:,:), MHP(:,:), MPH(:,:), W(:,:), Wk(:,:), rowv(:), colv(:)
-    real(dp), allocatable :: m2b(:,:), m2k(:,:), tmpT(:,:), tmpU(:,:)
-    real(dp) :: detA, detC, sg, d2
-    integer(is) :: i, j, il, jl, al, bl, kl, ll, info, po1b, po2b, po1k, po2k, x, oo, ri, rk, cj, cl, i1, i2
-    integer(is) :: sgn_r, sgn_c
-    real(dp), parameter :: sing_tol = 1.0e-12_dp
-
-    allocate(Hsb(nocca), Hsk(nocca), Csb(nc), Csk(nc), posHb(nocca), posHk(nocca), qCb(nvirb), qCk(nvirb))
-    allocate(qCOb(nocca), qCOk(nocca))
-    Hsb = hb; Hsk = hk; call sort_list(nocca, Hsb); call sort_list(nocca, Hsk)
-    Csb = hb(1:nc); Csk = hk(1:nc); call sort_list(nc, Csb); call sort_list(nc, Csk)
-    call positions(nc, nocca, nvirb, hb, pb, posHb, qCb)
-    call positions(nc, nocca, nvirb, hk, pk, posHk, qCk)
-    ! rank of hole il among the core MOs (for the SOMO rows/columns of the bordered blocks)
-    do il = 1, nocca
-       qCOb(il) = 0; qCOk(il) = 0
-       do kl = 1, nc
-          if (hb(kl) < hb(il)) qCOb(il) = qCOb(il) + 1
-          if (hk(kl) < hk(il)) qCOk(il) = qCOk(il) + 1
-       enddo
-    enddo
-    po1b = posHb(nc+1); po2b = posHb(nc+2)
-    po1k = posHk(nc+1); po2k = posHk(nc+2)
-
-    ! hole block and core block with their inverses
-    allocate(A(nocca,nocca), Ainv(nocca,nocca), Cc(nc,nc), Cinv(nc,nc))
-    do j = 1, nocca
-       do i = 1, nocca
-          A(i,j) = M(Hsb(i), Hsk(j))
-       enddo
-    enddo
-    do j = 1, nc
-       do i = 1, nc
-          Cc(i,j) = M(Csb(i), Csk(j))
-       enddo
-    enddo
-    call lu_inverse(nocca, A, detA, Ainv, info)
-    if (info == 0) call lu_inverse(nc, Cc, detC, Cinv, info)
-    if (info /= 0 .or. abs(detA) < sing_tol .or. abs(detC) < sing_tol) then
-       ierr = 2
-       call blocks_minors(nmo, nc, nocca, nvirb, hb, pb, hk, pk, M, Sa, Sb, T, U)
-       deallocate(Hsb, Hsk, Csb, Csk, posHb, posHk, qCb, qCk, qCOb, qCOk, A, Ainv, Cc, Cinv)
-       return
-    endif
-
-    ! Sa: cofactors of the hole block
-    do jl = 1, nocca
-       cj = posHk(jl)
-       do il = 1, nocca
-          ri = posHb(il)
-          Sa(il,jl) = real((-1)**(ri + cj), dp)*detA*Ainv(cj+1, ri+1)
-       enddo
-    enddo
-
-    ! gathered blocks
-    allocate(MPC(nvirb,nc), MCP(nc,nvirb), MPP(nvirb,nvirb), MHP(nocca,nvirb), MPH(nvirb,nocca))
-    do kl = 1, nc
-       do al = 1, nvirb
-          MPC(al,kl) = M(pb(al), Csk(kl))
-       enddo
-       do bl = 1, nvirb
-          MCP(kl,bl) = M(Csb(kl), pk(bl))
-       enddo
-    enddo
-    do bl = 1, nvirb
-       do al = 1, nvirb
-          MPP(al,bl) = M(pb(al), pk(bl))
-       enddo
-       do il = 1, nocca
-          MHP(il,bl) = M(hb(il), pk(bl))
-       enddo
-    enddo
-    do jl = 1, nocca
-       do al = 1, nvirb
-          MPH(al,jl) = M(pb(al), hk(jl))
-       enddo
-    enddo
-
-    ! Sb: bordered core block, X1 = Cinv MCP, Schur = MPP - MPC X1
-    allocate(X1(nc,nvirb), X2(nvirb,nc))
-    if (nc > 0) then
-       call dgemm('N','N', nc, nvirb, nc, 1.0_dp, Cinv, nc, MCP, nc, 0.0_dp, X1, nc)
-       call dgemm('N','N', nvirb, nc, nc, 1.0_dp, MPC, nvirb, Cinv, nc, 0.0_dp, X2, nvirb)
-       call dgemm('N','N', nvirb, nvirb, nc, -1.0_dp, MPC, nvirb, X1, nc, 1.0_dp, MPP, nvirb)
-    endif
-    do bl = 1, nvirb
-       sgn_c = (-1)**(nc - qCk(bl))
-       do al = 1, nvirb
-          sgn_r = (-1)**(nc - qCb(al))
-          Sb(al,bl) = real(sgn_r*sgn_c, dp)*detC*MPP(al,bl)
-       enddo
-    enddo
-
-    ! T, U: SOMO rows/columns by the bordered form
-    allocate(rowv(nvirb), colv(nvirb))
-    do x = 1, 2
-       il = nc + x                       ! hole O_x (bra); the other SOMO is the row
-       oo = nc + 3 - x
-       sgn_r = (-1)**(nc - qCOb(oo))
-       ! rowv(b) = M(O_oo, b) - M(O_oo, Csk) Cinv M(Csb, b) = M(O_oo,b) - M(O_oo,Csk) X1(:,b)
-       do bl = 1, nvirb
-          rowv(bl) = M(hb(oo), pk(bl))
-          do kl = 1, nc
-             rowv(bl) = rowv(bl) - M(hb(oo), Csk(kl))*X1(kl,bl)
-          enddo
-          sgn_c = (-1)**(nc - qCk(bl))
-          T(il,bl) = real(sgn_r*sgn_c, dp)*detC*rowv(bl)
-       enddo
-       jl = nc + x                       ! hole O_x (ket); the other SOMO is the column
-       oo = nc + 3 - x
-       sgn_c = (-1)**(nc - qCOk(oo))
-       do al = 1, nvirb
-          colv(al) = M(pb(al), hk(oo))
-          do kl = 1, nc
-             colv(al) = colv(al) - X2(al,kl)*M(Csb(kl), hk(oo))
-          enddo
-          sgn_r = (-1)**(nc - qCb(al))
-          U(al,jl) = real(sgn_r*sgn_c, dp)*detC*colv(al)
-       enddo
-    enddo
-
-    ! T, U: core holes by Laplace expansion with the Jacobi second minors
-    ! m2b(il,kl) = det A[rows\{il,kl}, cols\{O1',O2'}], m2k(jl,ll) = det A[rows\{O1,O2}, cols\{jl,ll}]
-    allocate(m2b(nocca,nocca), m2k(nocca,nocca), W(nocca,nocca), Wk(nocca,nocca), tmpT(nocca,nvirb), tmpU(nvirb,nocca))
-    W = 0.0_dp; Wk = 0.0_dp
-    do il = 1, nocca
-       ri = posHb(il)
-       do kl = 1, nocca
-          if (kl == il) cycle
-          rk = posHb(kl)
-          i1 = min(ri, rk); i2 = max(ri, rk)
-          d2 = Ainv(po1k+1, i1+1)*Ainv(po2k+1, i2+1) - Ainv(po1k+1, i2+1)*Ainv(po2k+1, i1+1)
-          if (po1k > po2k) d2 = -d2
-          m2b(il,kl) = detA*real((-1)**(ri + rk + po1k + po2k), dp)*d2
-          ! rank of k in sorted(H\i)
-          rk = posHb(kl)
-          if (posHb(kl) > posHb(il)) rk = rk - 1
-          W(il,kl) = real((-1)**rk, dp)*m2b(il,kl)
-       enddo
-    enddo
-    do jl = 1, nocca
-       cj = posHk(jl)
-       do ll = 1, nocca
-          if (ll == jl) cycle
-          cl = posHk(ll)
-          i1 = min(cj, cl); i2 = max(cj, cl)
-          ! det Ainv[rows {i1,i2} (ket positions), cols {po1b,po2b} (bra positions)]
-          d2 = Ainv(i1+1, po1b+1)*Ainv(i2+1, po2b+1) - Ainv(i1+1, po2b+1)*Ainv(i2+1, po1b+1)
-          if (po1b > po2b) d2 = -d2
-          m2k(jl,ll) = detA*real((-1)**(cj + cl + po1b + po2b), dp)*d2
-          cl = posHk(ll)
-          if (posHk(ll) > posHk(jl)) cl = cl - 1
-          Wk(jl,ll) = real((-1)**cl, dp)*m2k(jl,ll)
-       enddo
-    enddo
-    call dgemm('N','N', nocca, nvirb, nocca, 1.0_dp, W, nocca, MHP, nocca, 0.0_dp, tmpT, nocca)
-    call dgemm('N','T', nvirb, nocca, nocca, 1.0_dp, MPH, nvirb, Wk, nocca, 0.0_dp, tmpU, nvirb)
-    do bl = 1, nvirb
-       sgn_c = (-1)**qCk(bl)
-       do il = 1, nc
-          T(il,bl) = real(sgn_c, dp)*tmpT(il,bl)
-       enddo
-    enddo
-    do jl = 1, nc
-       do al = 1, nvirb
-          sgn_r = (-1)**qCb(al)
-          U(al,jl) = real(sgn_r, dp)*tmpU(al,jl)
-       enddo
-    enddo
-
-    deallocate(Hsb, Hsk, Csb, Csk, posHb, posHk, qCb, qCk, qCOb, qCOk)
-    deallocate(A, Ainv, Cc, Cinv, X1, X2, MPC, MCP, MPP, MHP, MPH, rowv, colv, m2b, m2k, W, Wk, tmpT, tmpU)
-
-  end subroutine blocks_exact
-
-!######################################################################
-! blocks_minors: the same blocks by explicit LU determinants (fallback)
-!######################################################################
-  subroutine blocks_minors(nmo, nc, nocca, nvirb, hb, pb, hk, pk, M, Sa, Sb, T, U)
-
-    integer(is), intent(in) :: nmo, nc, nocca, nvirb, hb(nocca), pb(nvirb), hk(nocca), pk(nvirb)
-    real(dp), intent(in)    :: M(nmo,nmo)
-    real(dp), intent(out)   :: Sa(nocca,nocca), Sb(nvirb,nvirb), T(nocca,nvirb), U(nvirb,nocca)
-
-    integer(is), allocatable :: rows(:), cols(:)
-    integer(is) :: il, jl, al, bl, n1
-
-    n1 = nocca - 1
-    allocate(rows(n1), cols(n1))
-    do jl = 1, nocca
-       call remove_one(nocca, hk, jl, cols)
-       call sort_list(n1, cols)
-       do il = 1, nocca
-          call remove_one(nocca, hb, il, rows)
-          call sort_list(n1, rows)
-          Sa(il,jl) = det_sub(nmo, M, n1, rows, cols)
-       enddo
-       do al = 1, nvirb
-          rows(1:nc) = hb(1:nc); rows(n1) = pb(al)
-          call sort_list(n1, rows)
-          U(al,jl) = det_sub(nmo, M, n1, rows, cols)
-       enddo
-    enddo
-    do bl = 1, nvirb
-       cols(1:nc) = hk(1:nc); cols(n1) = pk(bl)
-       call sort_list(n1, cols)
-       do al = 1, nvirb
-          rows(1:nc) = hb(1:nc); rows(n1) = pb(al)
-          call sort_list(n1, rows)
-          Sb(al,bl) = det_sub(nmo, M, n1, rows, cols)
-       enddo
-       do il = 1, nocca
-          call remove_one(nocca, hb, il, rows)
-          call sort_list(n1, rows)
-          T(il,bl) = det_sub(nmo, M, n1, rows, cols)
-       enddo
-    enddo
-    deallocate(rows, cols)
-
-  end subroutine blocks_minors
-
   subroutine remove_one(n, a, k, b)
     integer(is), intent(in)  :: n, a(n), k
     integer(is), intent(out) :: b(n-1)
@@ -861,7 +588,7 @@ contains
 ! Cb^T Sao Ck, and the nk vectors xk (compressed layout, ncolk columns,
 ! particle fastest) are transformed in place:
 !   mode 0 (amplitudes): expand -> X~ <- sgn_o Up^T X~ Uh -> fold back
-!          to the compressed layout
+!          to the compressed layout; the C -> V sets: see cv_rotate
 !   mode 1 (Z-vector-type matrices Z(nvirb,nocca), O-O block zero):
 !          Z <- Up^T Z Uh (no reference sign, no expand/fold)
 ! dmin(3): smallest diagonal element of the aligned MO overlap matrix
@@ -878,7 +605,7 @@ contains
     integer(is), intent(out) :: ierr
 
     integer(is), allocatable :: hb(:), pb(:), hk(:), pk(:)
-    real(dp), allocatable    :: M(:,:), tmp(:,:), Uh(:,:), Up(:,:), Xe(:,:), Xt(:,:)
+    real(dp), allocatable    :: M(:,:), Uh(:,:), Up(:,:), Xe(:,:), Xt(:,:)
     integer(is) :: ncb, nvb, nck, nvk, io1b, io2b, io1k, io2k, nocca, nvirb, nv, nc, info, v, i0, i
     real(dp)    :: sgn_o, xoo
 
@@ -895,17 +622,15 @@ contains
     nocca = nc + 2
     nvirb = nvb + 2
     nv = nvb
-    if (ncolk /= nocca) then
+    if (ncolk /= nocca .and. (mode /= 0 .or. ncolk /= nocca + nset_cv*nc)) then
        ierr = 8
        deallocate(hb, pb, hk, pk)
        return
     endif
 
     ! MO overlap matrix (bra rows, ket columns) and the class alignment
-    allocate(M(nmo,nmo), tmp(nao_b,nmo), Uh(nocca,nocca), Up(nvirb,nvirb))
-    call dgemm('N','N', nao_b, nmo, nao_k, 1.0_dp, Sao, nao_b, Ck, nao_k, 0.0_dp, tmp, nao_b)
-    call dgemm('T','N', nmo, nmo, nao_b, 1.0_dp, Cb, nao_b, tmp, nao_b, 0.0_dp, M, nmo)
-    deallocate(tmp)
+    allocate(M(nmo,nmo), Uh(nocca,nocca), Up(nvirb,nvirb))
+    call mo_overlap(nao_b, nao_k, nmo, Cb, Ck, Sao, M)
     call align_ket(nmo, nc, nocca, nvirb, hb, pb, hk, pk, M, Uh, Up, sgn_o, info)
     if (info /= 0) then
        ierr = 4
@@ -952,6 +677,8 @@ contains
           Xe(2,nc+2) = 0.0_dp
        endif
        xk(i0+1:i0+nvirb*nocca) = reshape(Xe, (/ nvirb*nocca /))
+       if (ncolk > nocca) call cv_rotate(nvirb, nc, Uh(1:nc,1:nc), Uh(nc+1:nocca,nc+1:nocca), &
+            Up(3:nvirb,3:nvirb), xk(i0+nvirb*nocca+1))
     enddo
     deallocate(Xe, Xt, M, Uh, Up, hb, pb, hk, pk)
 

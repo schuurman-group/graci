@@ -39,12 +39,12 @@ module mrsf_cv
   use mrsf_io
   use mrsf_space
   use mrsf_kernels
+  use mrsf_cvsets
   use mrsf_sblocks, only: sb_ready, sb_hh, sb_ph, sb_j_hh, sb_jq_ph, sb_j_ph, phset_t, &
        ph_pack, ph_add
 
   implicit none
 
-  integer(is), parameter :: sG = 1, sD = 2, sS = 3, sT = 4, sU = 5, mset = 5
   ! index of a pair of SOMOs in the arrays with (11, 22, 12)
   integer(is), parameter :: ixy(2,2) = reshape((/ 1, 3, 3, 2 /), (/ 2, 2 /))
 
@@ -110,17 +110,7 @@ contains
     mt1 = merge(sS, sT, mult == 1)
 
     ! embedding of the C -> O and O -> V slots
-    ta = 0.0_dp; tb = 0.0_dp
-    ta(2,1,sG) = -1.0_dp
-    tb(1,2,sG) = f
-    ta(1,2,sD) = -1.0_dp
-    tb(2,1,sD) = f
-    ta(:,:,sS) = -h2*d
-    tb(:,:,sS) = f*h2*d
-    ta(:,:,sT) = merge(s32, -h2, mult == 1)*e
-    tb(:,:,sT) = merge(s32,  h2, mult == 1)*e
-    ta(:,:,sU) = e
-    tb(:,:,sU) = e
+    call cv_embedding(mult, ta, tb, tfp)
 
     ! three-SOMO integrals (xy|z a) and (xy|z i), index (xy,z,s,m)
     wco = 0.0_dp; wov = 0.0_dp
@@ -146,7 +136,7 @@ contains
     enddo
 
     ! pair slots
-    to = 0.0_dp; tfp = 0.0_dp
+    to = 0.0_dp
     if (mult == 1) then
        to(2,1,1,sG) = -1.0_dp
        to(:,:,2,sG) =  h2*d
@@ -157,15 +147,11 @@ contains
        to(:,:,1,sT) =  s32*d
        to(1,2,2,sT) =  s3
        to(2,1,3,sT) =  s3
-       tfp(2,sG) = r2
-       tfp(3,sD) = r2
-       tfp(1,sS) = r2
     else
        to(2,1,1,sG) = -1.0_dp
        to(1,2,1,sD) = -1.0_dp
        to(:,:,1,sS) = -h2*d
        to(:,:,1,sU) =  e
-       tfp(1,sT) = r2
     endif
 
     ! couplings between the sets: (ab|xy) and (aO_x|bO_y); the integrals

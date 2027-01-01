@@ -257,7 +257,7 @@ class Mrsftddft(cimethod.Cimethod):
 
         # state density matrices: expectation values <Psi|E_pq|Psi> of the
         # configuration expansion
-        dmat_sym = mrsf_density.rdm(self) if self.variant == 'mrsf' else None
+        dmat_sym = mrsf_density.rdm(self)
 
         if self.verbose:
             mrsf_init.report_timings()
@@ -267,12 +267,6 @@ class Mrsftddft(cimethod.Cimethod):
         # print the states
         if self.verbose:
             output.print_mrsftddft_states(self)
-
-        if dmat_sym is None:
-            output.print_message('  CV-MRSF-TDDFT: state densities and moments are not available yet')
-            if not self.keep_ints:
-                mrsf_init.finalize()
-            return True
 
         # store the density matrices in adiabatic energy order
         self.dmats['adiabatic'] = np.zeros((n_tot, self.nmo, self.nmo),
@@ -447,9 +441,7 @@ class Mrsftddft(cimethod.Cimethod):
             output.print_message('  warm start: the guess object ' + str(self.guess_label)
                                  + ' holds no MRSF-TDDFT vectors; cold start')
             return None
-        if self.variant != 'mrsf':
-            output.print_message('  warm start: not available yet for CV-MRSF-TDDFT; cold start')
-            return None
+        # ncol: also different for the two variants
         for attr in ('mult', 'nmo', 'nocca', 'nvirb', 'nel', 'ncol'):
             if getattr(guess, attr, None) != getattr(self, attr):
                 output.print_message('  warm start: the guess object ' + str(guess.label)
@@ -711,9 +703,9 @@ class Mrsftddft(cimethod.Cimethod):
         if type(ket).__name__ != 'Mrsftddft':
             sys.exit('\n ERROR: MRSF transition densities require two '
                      'Mrsftddft objects')
-        if 'cv-mrsf' in (self.variant, ket.variant):
-            sys.exit('\n ERROR: transition densities are not available yet for '
-                     'variant = cv-mrsf')
+        if self.variant != ket.variant:
+            sys.exit('\n ERROR: MRSF transition densities require the same '
+                     'variant for the bra and ket objects')
         if np.any(self.mos != ket.mos):
             sys.exit('\n ERROR: MRSF transition densities require the '
                      'same MOs for the bra and ket objects')
@@ -728,16 +720,16 @@ class Mrsftddft(cimethod.Cimethod):
         the (bra_irrep, ket_irrep)-blocked list of state pairs
         trans_list_sym; same layout as
         graci.interfaces.bitci.wf_overlap.overlap. method = 'exact'
-        (determinant-factorised two-index determinants, no truncation) or
-        'tlf0' | 'tlf1' | 'tlf2' (truncated Leibniz formula, JCTC 15, 882
-        (2019)); align: align the ket MOs to the bra MOs within each orbital
-        class before the evaluation.
-        Returns (overlap list, ierr).
+        (no truncation) or, for variant = mrsf, 'tlf0' | 'tlf1' | 'tlf2'
+        (truncated Leibniz formula, JCTC 15, 882 (2019)); align: align the
+        ket MOs to the bra MOs within each orbital class before the
+        evaluation (the exact overlaps do not depend on it).
+        Returns the overlap list.
         """
         if type(ket).__name__ != 'Mrsftddft':
             sys.exit('\n ERROR: MRSF overlaps require two Mrsftddft objects')
-        if 'cv-mrsf' in (self.variant, ket.variant):
-            sys.exit('\n ERROR: overlaps are not available yet for variant = cv-mrsf')
+        if 'cv-mrsf' in (self.variant, ket.variant) and method != 'exact':
+            sys.exit('\n ERROR: variant = cv-mrsf requires mrsf_method = exact')
         for attr in ('nmo', 'nocca', 'nvirb', 'nel'):
             if getattr(self, attr) != getattr(ket, attr):
                 sys.exit('\n ERROR: MRSF overlaps require bra and ket objects '
