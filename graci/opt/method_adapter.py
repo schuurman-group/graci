@@ -86,8 +86,8 @@ class MrsftddftAdapter:
         tmpl = method.copy()
         for attr in ('scf', 'grad', 'grad_ref', 'grad_state_list', 'zvec',
                      'zvec_niter', 'zvec_resid', 'nac', 'guess_vecs',
-                     'guess_ener', 'grad_times', 'grad_pi', 'energies',
-                     'energies_sym', 'diag_info', 'fock_mo'):
+                     'guess_ener', 'grad_times', 'energies',
+                     'energies_sym', 'diag_info'):
             setattr(tmpl, attr, None)
         tmpl.amps = {'adiabatic': None}
         for attr in ('dmats', 'natocc', 'natorb_ao'):

@@ -129,6 +129,13 @@ def parse_section(class_name, input_file):
                         else:
                             sys.exit(kword+" is wrong type, expected: "
                                   +str(expected))
+                    elif class_name == 'Mrsftddft' and kword in \
+                            params.mrsftddft_removed:
+                        sys.exit('The keyword '+kword+' of the $mrsftddft '
+                                 'section belonged to the extended methods '
+                                 'EMRSF-TDDFT and EMRSF-Pi, which have been '
+                                 'removed from GRaCI (the last version with '
+                                 'them is the git tag emrsf-final)')
                     else:
                         sys.exit('Invalid keyword found in a $' \
                                  +mod_name+' section'': '+kword)

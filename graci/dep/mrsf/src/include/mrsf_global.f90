@@ -9,11 +9,12 @@
 ! packed index ia = a + nvirb*(i-1).  Local positions of the SOMOs:
 !   particle: pO1=1, pO2=2;   hole: hO1=nC+1, hO2=nC+2
 !
-! Extended MRSF-TDDFT (EMRSF): the vector gains nC further columns, the
-! core-to-virtual amplitudes y(a,i), a in P (SOMO rows masked), i in C,
-! of the closed-shell configuration G = |C Cbar O1 O1bar|; a vector is
-! the (nvirb x ncol) matrix [x | y], ncol = nocca + nC, xdim_tot =
-! nvirb*ncol (xdim = nvirb*nocca remains the MRSF part).
+! Core-to-virtual sets: a vector is the (nvirb x ncol) matrix
+! [x | y_1 .. y_nset], ncol = nocca + nset*nC: x the MRSF amplitudes,
+! y_m(a,i), a in P (SOMO rows masked), i in C, further amplitudes of the
+! excitations C -> V; xdim_tot = nvirb*ncol (xdim = nvirb*nocca is the
+! MRSF part). MRSF-TDDFT has nset = 0. col_set gives the set and the
+! core orbital of a column.
 !**********************************************************************
 module mrsf_global
 
@@ -25,7 +26,7 @@ module mrsf_global
   ! dimensions
   integer(is) :: nmo = 0, nel = 0, imult_ref = 3
   integer(is) :: nocca = 0, nC = 0, nV = 0, nvirb = 0, xdim = 0
-  integer(is) :: ncol = 0, xdim_tot = 0, ncv = 0
+  integer(is) :: nset = 0, ncol = 0, xdim_tot = 0
   integer(is) :: naux = 0, nplane = 0, nQ = 0, nblk = 0, npblk = 0
   integer(is) :: nirrep = 1, ipg = 1
   integer(is) :: iO1 = 0, iO2 = 0
@@ -37,8 +38,6 @@ module mrsf_global
   integer(is) :: nload = 0                    ! fresh integral loads (gradient blocks keyed on it)
   logical     :: store_sp = .false.
   logical     :: vv_full = .false.
-  logical     :: extended = .false.     ! EMRSF: CV columns present
-  logical     :: ext_ready = .false.    ! ext_initialise done
   ! frozen core: nfc doubly occupied MOs (the lowest by orbital energy)
   ! excluded from the hole set of the response space; their slots are
   ! masked. nfc_req is set before mrsf_initialise (mrsf_set_frozen_core)
@@ -55,8 +54,6 @@ module mrsf_global
   real(dp)    :: spc(3) = 1.0_dp     ! kappa_coco, kappa_ovov, kappa_coov
   real(dp)    :: escf = 0.0_dp
   real(dp)    :: mem_budget = 1.0e9_dp
-  real(dp)    :: ccp = 1.0_dp        ! EMRSF coupling scale c_cp
-  logical     :: use_kernel = .false.! EMRSF: XC kernel in the singlet CV block
 
   ! orbital data
   real(dp), allocatable    :: occ(:), moen(:)
@@ -76,7 +73,7 @@ module mrsf_global
   real(sp), allocatable    :: Boo_sp(:,:,:,:)
   real(dp), allocatable    :: Bco(:,:,:)      ! (naux,nC,2)
   real(dp), allocatable    :: Bvo(:,:,:)      ! (naux,nV,2)
-  real(dp), allocatable    :: Bcv(:,:,:)      ! (nvirb,nC,naux) B^Q_{a,i}, a in P, i in C (EMRSF)
+  real(dp), allocatable    :: Bcv(:,:,:)      ! (nvirb,nC,naux) B^Q_{a,i}, a in P, i in C (nset > 0)
 
   ! pairing-strength integral blocks
   real(dp), allocatable    :: Gp(:,:,:,:)     ! (nC,nC,2,2)  (i O_x|j O_y)
@@ -87,13 +84,6 @@ module mrsf_global
 
   ! multiplicity-independent part of the diagonal
   real(dp), allocatable    :: diag0(:,:)      ! (nvirb,nocca)
-
-  ! EMRSF data (ext_initialise)
-  real(dp), allocatable    :: Fp_emb(:,:)     ! (nvirb,nvirb) F'_VV embedded (SOMO rows/cols 0)
-  real(dp), allocatable    :: Fp_cc(:,:)      ! (nC,nC) F'_CC
-  real(dp), allocatable    :: Bo12(:)         ! (naux) B^Q_{O1 O2}
-  real(dp), allocatable    :: diag_cv(:,:)    ! (nvirb,nC) CV diagonal without the shift
-  real(dp)                 :: A_G = 0.0_dp    ! shift of the CV block (A_G of eq. 13, or the Pi pair energy)
 
   ! work arrays
   real(dp), allocatable    :: Twork(:,:,:,:)  ! (nvirb,nQ,ncol,nvmax)
@@ -109,7 +99,26 @@ module mrsf_global
 
   ! timings and counters
   real(dp)    :: time_load = 0.0_dp, time_sigma = 0.0_dp, time_exch = 0.0_dp
-  real(dp)    :: time_ext = 0.0_dp, time_xcs = 0.0_dp, time_inner = 0.0_dp
-  integer(is) :: nsigma_calls = 0, nsigma_vecs = 0, nxcs_vecs = 0, ninner_vecs = 0
+  integer(is) :: nsigma_calls = 0, nsigma_vecs = 0
+
+contains
+
+!######################################################################
+! col_set: set m (0 for the MRSF columns) and hole index of column j
+!######################################################################
+  pure subroutine col_set(j, m, i)
+
+    integer(is), intent(in)  :: j
+    integer(is), intent(out) :: m, i
+
+    if (j <= nocca) then
+       m = 0
+       i = j
+    else
+       m = (j - nocca - 1)/nC + 1
+       i = j - nocca - (m-1)*nC
+    endif
+
+  end subroutine col_set
 
 end module mrsf_global

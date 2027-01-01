@@ -364,59 +364,17 @@ contains
   end subroutine sx_add_kx
 
 !######################################################################
-! sx_sigma: the exchange-type terms of the sigma vectors in one call
-!   S(:,i,v) -= c_H K[X~](:,i)                       (MRSF columns)
-! and with the core-virtual columns Y of the extended method
-!   Scv = K[Y] (Y without SOMO columns), unscaled
-!   S(:,nocca+j,v) += K[W](:,j),  W(:,O_x) = sum_y cKov(y,x) X~(:,O_y),
-!                                 W(O_x,p) = sum_s cKco(s,x) X(s,p)
-! i.e. the terms that etensor_contract / exchange_contract and
-! ext_block_terms add separately (cKov, cKco scaled by c_cp)
+! sx_sigma: exchange term of the sigma vectors, S(:,i,v) -= c K[Xt](:,i)
 !######################################################################
-  subroutine sx_sigma(nvec, Xt, S, cKov, cKco, X, Scv)
+  subroutine sx_sigma(nvec, Xt, S)
 
-    integer(is), intent(in)           :: nvec
-    real(dp), intent(in)              :: Xt(nvirb,ncol,nvec)
-    real(dp), intent(inout)           :: S(nvirb,ncol,nvec)
-    real(dp), intent(in), optional    :: cKov(2,2), cKco(2,2), X(nvirb,ncol,nvec)
-    real(dp), intent(inout), optional :: Scv(nvirb,nocca,nvec)
-
-    type(phset_t)         :: a, r
-    real(dp), allocatable :: Z(:,:,:), K(:,:,:)
-    integer(is)           :: v, ix, iy, p, nset
-    real(dp)              :: t0
+    integer(is), intent(in) :: nvec
+    real(dp), intent(in)    :: Xt(nvirb,nocca,nvec)
+    real(dp), intent(inout) :: S(nvirb,nocca,nvec)
+    real(dp)                :: t0
 
     t0 = wall_time()
-    if (.not. present(Scv)) then
-       call ph_pack(nvec, nocca, ncol, Xt, a)
-       call sx_kx(a, r)
-       call ph_add(r, -chf, nocca, ncol, S)
-    else
-       nset = 3*nvec
-       allocate(Z(nvirb,nocca,nset), K(nvirb,nocca,nset))
-       Z = 0.0_dp; K = 0.0_dp
-       do v = 1, nvec
-          Z(:,:,v) = Xt(:,1:nocca,v)
-          Z(:,1:nC,nvec+v) = Xt(:,nocca+1:nocca+nC,v)
-          do ix = 1, 2
-             do iy = 1, 2
-                Z(:,nC+ix,2*nvec+v) = Z(:,nC+ix,2*nvec+v) + cKov(iy,ix)*Xt(:,nC+iy,v)
-                do p = 1, nC
-                   Z(ix,p,2*nvec+v) = Z(ix,p,2*nvec+v) + cKco(iy,ix)*X(iy,p,v)
-                enddo
-             enddo
-          enddo
-       enddo
-       call ph_pack(nset, nocca, nocca, Z, a)
-       call sx_kx(a, r)
-       call ph_add(r, 1.0_dp, nocca, nocca, K)
-       do v = 1, nvec
-          S(:,1:nocca,v) = S(:,1:nocca,v) - chf*K(:,:,v)
-          Scv(:,:,v) = Scv(:,:,v) + K(:,:,nvec+v)
-          S(:,nocca+1:nocca+nC,v) = S(:,nocca+1:nocca+nC,v) + K(:,1:nC,2*nvec+v)
-       enddo
-       deallocate(Z, K)
-    endif
+    call sx_add_kx(nvec, -chf, Xt, S)
     time_exch = time_exch + wall_time() - t0
 
   end subroutine sx_sigma

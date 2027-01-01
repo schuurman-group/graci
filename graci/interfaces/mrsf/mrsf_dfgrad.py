@@ -126,8 +126,7 @@ class Petite:
 
     def column_characters(self, X):
         """characters (nocca, nsym) of the columns of X(nvirb, nocca), found
-        from their elements (the extended method stores vectors of other
-        symmetries in the SOMO-hole columns), and the largest element
+        from their elements, and the largest element
         outside them relative to the largest element of X"""
         nsym = self.sub.nsym
         ch = np.ones((X.shape[1], nsym), dtype=np.int32, order='F')

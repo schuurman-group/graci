@@ -144,16 +144,9 @@ dftmrci2_kword  = {'mult'           : int,
 mrsftddft_kword = {'mult'           : int,
                    'charge'         : int,
                    'nstates'        : int,
-                   'extended'       : bool,
-                   'ccp'            : float,
-                   'fprime'         : str,
-                   'ext_space'      : str,
-                   'ext_model'      : str,
                    'stability'      : bool,
                    'frozen_core'    : int,
                    'exchange'       : str,
-                   'precond'        : str,
-                   'inner_iter'     : int,
                    'nextra'         : int,
                    'diag_tol'       : float,
                    'diag_iter'      : int,
@@ -180,6 +173,10 @@ mrsftddft_kword = {'mult'           : int,
                    'grid_response'  : bool,
                    'scf_label'      : str,
                    'label'          : str}
+
+# keywords of the removed methods EMRSF-TDDFT and EMRSF-Pi
+mrsftddft_removed = ['extended', 'ccp', 'fprime', 'ext_space', 'ext_model',
+                     'precond', 'inner_iter']
 
 #---------------------------------------------------
 

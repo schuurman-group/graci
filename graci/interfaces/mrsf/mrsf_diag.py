@@ -34,11 +34,6 @@ def diag(ci_method, irrep, guess=None):
     maxvec = int(ci_method.diag_maxvec) * (nroots + nextra)
     maxit  = int(ci_method.diag_iter)
     tol    = float(ci_method.diag_tol)
-    # correction equations: 1 = diagonal preconditioner, 2 = Jacobi-Davidson
-    # with the kernel-free operator (singlets with the CV kernel only)
-    precond = {'diag': 1, 'inner': 2}[str(ci_method.precond).lower()]
-    inner   = int(ci_method.inner_iter)
-
     nguess = 0 if guess is None else int(np.shape(guess)[1])
     ncols  = max(nroots + nextra, nguess, 1)
     ener = np.zeros(ncols, dtype=float)
@@ -48,8 +43,8 @@ def diag(ci_method, irrep, guess=None):
             sys.exit('mrsf_diag: the guess vectors have the wrong dimension')
         xvec[:, :nguess] = guess
 
-    args = (irrep, mult, nroots, nextra, maxvec, maxit, tol, precond, inner,
-            nguess, xdim, ener, xvec, 0, 0, 0)
+    args = (irrep, mult, nroots, nextra, maxvec, maxit, tol, nguess,
+            xdim, ener, xvec, 0, 0, 0)
     nroots_out, ener, xvec, nvec_out, niter, iconv = libs.lib_func('mrsf_diag', args)
 
     nroots_out = int(nroots_out)

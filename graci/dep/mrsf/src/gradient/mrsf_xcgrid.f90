@@ -35,8 +35,7 @@
 ! per orbit) with the weights times the sizes of the orbits. A sum over
 ! it is the skeleton of the full sum: right for totally symmetric
 ! densities after projection of the result. After xc_set_symmetry the
-! linear operators (xc_zvec, xc_kernel_cv) take care of that themselves:
-! every vector is split into its irrep parts (product of the irreps of
+! linear operator xc_zvec takes care of that itself: every vector is split into its irrep parts (product of the irreps of
 ! particle and hole), each part is one vector of the pass over the grid,
 ! and the elements of the same irrep are kept in its result. All other
 ! entries return skeleton sums: the caller (mrsf_xc.py) makes the passes
@@ -70,42 +69,12 @@ module mrsf_xcgrid
   real(dp), allocatable    :: psiH(:)              ! hole MOs on the grid
   real(dp), allocatable    :: wgt(:)               ! (ngrid)
   real(dp), allocatable    :: fxcw(:,:,:,:,:)      ! (ndc,2,ndc,2,ngrid): w * fxc at (y,t,x,s,g)
-  real(dp), allocatable    :: fxcw_cs(:,:,:)       ! (ndc,ndc,ngrid): w * (f_aa + f_ab) (closed-shell mode)
   real(dp), allocatable    :: vxc(:,:,:)           ! (ngrid, ndc, 2)
-  ! closed-shell kernel set at the density of the configuration G of the
-  ! extended method (EMRSF gradients): spin-0 derivatives of the total
-  ! density in PySCF's convention, w f^(0) and w k^(0), and the unweighted
-  ! v_xc; installed with xc_g_set after xc_init (same grid)
-  real(dp), allocatable    :: vxcG(:,:)             ! (ngrid, ndc)
-  real(dp), allocatable    :: fxcwG(:,:,:)          ! (ndc, ndc, ngrid) w f (y,x,g)
-  real(dp), allocatable    :: kxcwG(:,:,:,:)        ! (ndc, ndc, ndc, ngrid) w k (z,y,x,g)
-  logical                  :: g_ready = .false., g_have_kxc = .false.
-  ! general closed-shell base density of the extended method's gradient:
-  ! D_base = 2 C_H diag(lamH) C_H^T with lamH = n_i/2 (1 on the first
-  ! nocca-1 hole MOs for the published parent G; 1 on the core and 1/2 on
-  ! the two SOMOs for the Pi parent); the published pattern keeps the
-  ! original code path (bit-identical)
-  real(dp), allocatable    :: lamH(:), CHgL(:,:)      ! (nocca), (nao, nocca) = C_H diag(lamH)
-  logical                  :: lam_set = .false., lam_is_G = .true.
-  ! SOMO-pair density Dgamma (2x2 on the hole MOs nocca-1, nocca) of the
-  ! linearised XC term E_W = int rho_T f rho_Dg of the Pi parent: probe
-  ! terms (f[Dg], T), (f[T], Dg), (2 k[T,Dg], D_base/2) and the mixed
-  ! potential of xc_g_potential_q2
-  real(dp)                 :: dgam_g(2,2) = 0.0_dp
-  real(dp), allocatable    :: BDg(:,:), WDg(:,:)      ! (nao, 2): C_O and C_O Dgamma
-  logical                  :: dg_set = .false., gq_w = .false.
-  ! G-probe factors registered for a probe pass (xc_gprobe_set)
-  integer(is)              :: kMg = 0, kSg = 0, nstg = 0
-  real(dp), allocatable    :: LMg(:,:,:), RMg(:,:,:), LSg(:,:,:)
-  real(dp), allocatable    :: taccG(:,:,:)          ! (nao, 3, nstg)
-  real(dp)                 :: time_xcg = 0.0_dp
-  integer(is)              :: nxcg_calls = 0
   real(dp), allocatable    :: CHg(:,:), CPg(:,:)   ! (nao, nocca), (nao, nvirb)
   logical                  :: xc_ready = .false., ao_cached = .false.
   logical                  :: ref_ready = .false.     ! reference-density kernel installed
-  logical                  :: cs_ready = .false.      ! closed-shell kernel of the CV block installed
-  ! quadratic-form probe (Part XIII): densities P = B S B^T, B = [C_H | Bexp]
-  logical                  :: probe_q = .false., gq = .false., gq_kxc = .false.
+  ! quadratic-form probe: densities P = B S B^T, B = [C_H | Bexp]
+  logical                  :: probe_q = .false.
   integer(is)              :: nexp_q = 0, maxnb_q = 0, nst_q = 0
   real(dp), allocatable    :: Bexp_q(:,:), Sq(:,:,:,:), Bq(:,:,:,:), Wq(:,:,:,:)
   integer(is), allocatable :: nbq(:,:), idxq(:,:,:)
@@ -127,7 +96,6 @@ module mrsf_xcgrid
   real(dp), parameter      :: part_tol = 1.0e-12_dp
   ! timings
   real(dp)                 :: time_xc = 0.0_dp, time_probe = 0.0_dp
-  real(dp)                 :: tcs(5) = 0.0_dp   ! closed-shell kernel: psiL, rho+wv, aow, projections, final
   integer(is)              :: nxc_calls = 0, nxc_vecs = 0, nprobe_calls = 0
   real(dp)                 :: tpart(6) = 0.0_dp   ! kernel: psi, rho, wv, aow, projection, misc
   real(dp)                 :: tzv(5) = 0.0_dp     ! Z-vector kernel (xc_zvec): psi, rho, wv, aow, projection
@@ -135,26 +103,9 @@ module mrsf_xcgrid
 contains
 
 !######################################################################
-! xc_init: grid dimensions and blocks, weights, kernel arrays, MO blocks
-!######################################################################
-  subroutine xc_init(nao1, ngrid1, ncomp1, nv1, nblocks1, gbeg1, gend1, wgt1, fxc1, vxc1, &
-       CH1, CP1, cache_ao)
-
-    integer(is), intent(in) :: nao1, ngrid1, ncomp1, nv1, nblocks1
-    integer(is), intent(in) :: gbeg1(nblocks1), gend1(nblocks1)
-    real(dp), intent(in)    :: wgt1(ngrid1), fxc1(ngrid1,nv1,2,nv1,2), vxc1(ngrid1,nv1,2)
-    real(dp), intent(in)    :: CH1(nao1,nocca), CP1(nao1,nvirb)
-    logical, intent(in)     :: cache_ao
-
-    call xc_init_grid(nao1, ngrid1, ncomp1, nv1, nblocks1, gbeg1, gend1, wgt1, CH1, CP1, cache_ao)
-    call xc_set_ref_kernel(ngrid1, nv1, vxc1, fxc1)
-
-  end subroutine xc_init
-
-!######################################################################
 ! xc_init_grid: grid dimensions and blocks, weights, MO blocks and the
 ! AO cache (no kernel: the reference kernel is installed separately by
-! xc_set_ref_kernel, the G-density set by xc_g_set)
+! xc_set_ref_kernel)
 !######################################################################
   subroutine xc_init_grid(nao1, ngrid1, ncomp1, nv1, nblocks1, gbeg1, gend1, wgt1, CH1, CP1, cache_ao)
 
@@ -168,7 +119,7 @@ contains
 
     call xc_free()
     nao_g = nao1; ngrid = ngrid1; ncomp = ncomp1; ndc = nv1; nblocks = nblocks1
-    if (ndc /= ncomp) call mrsf_error('xc_init: nv must equal ncomp')
+    if (ndc /= ncomp) call mrsf_error('xc_init_grid: nv must equal ncomp')
     allocate(gbeg(nblocks), gend(nblocks), aoff(nblocks), poff(nblocks))
     gbeg = gbeg1; gend = gend1
     do ib = 1, nblocks
@@ -178,8 +129,6 @@ contains
     allocate(wgt(ngrid)); wgt = wgt1
     allocate(CHg(nao_g,nocca), CPg(nao_g,nvirb))
     CHg = CH1; CPg = CP1
-    call xc_clear_hole_weights()
-    call xc_clear_dgamma()
     ao_cached = cache_ao
     if (ao_cached) then
        allocate(aoc(int(ncomp,i8)*int(nao_g,i8)*int(ngrid,i8)))
@@ -316,17 +265,13 @@ contains
     if (allocated(gbeg)) deallocate(gbeg, gend, aoff, poff)
     if (allocated(wgt)) deallocate(wgt)
     if (allocated(fxcw)) deallocate(fxcw)
-    if (allocated(fxcw_cs)) deallocate(fxcw_cs)
     if (allocated(vxc)) deallocate(vxc)
     if (allocated(aoc)) deallocate(aoc)
     if (allocated(psiH)) deallocate(psiH)
     if (allocated(CHg)) deallocate(CHg, CPg)
     if (allocated(irrHg)) deallocate(irrHg, irrPg)
     sym_on = .false.
-    call xc_clear_hole_weights()
-    call xc_clear_dgamma()
-    call xc_g_free()
-    xc_ready = .false.; ao_cached = .false.; ref_ready = .false.; cs_ready = .false.
+    xc_ready = .false.; ao_cached = .false.; ref_ready = .false.
 
   end subroutine xc_free
 
@@ -335,10 +280,8 @@ contains
     if (allocated(Lcur)) deallocate(Lcur, Rcur, rch)
     if (allocated(Macc)) deallocate(Macc)
     if (allocated(tacc)) deallocate(tacc)
-    if (allocated(LMg)) deallocate(LMg, RMg, LSg)
-    if (allocated(taccG)) deallocate(taccG)
     if (allocated(Bexp_q)) deallocate(Bexp_q, nbq, idxq, Sq, Bq, Wq)
-    kcur = 0; nvcur = 0; nstg = 0; probe_q = .false.; gq = .false.; gq_kxc = .false.; gq_w = .false.
+    kcur = 0; nvcur = 0; probe_q = .false.
 
   end subroutine xc_cleanup
 
@@ -976,141 +919,10 @@ contains
 ! and dE/dR_{A,x} = -2 sum_{mu in A} t_x(mu). Output entry 1: the
 ! reference term (vxc, D^s); entry v+1: the state term (vxc, P^s_v) +
 ! (f_xc[P_v], D^s); both summed over the spins s. The state densities
-! P^s_v = L R^T + R L^T are given as factor pairs (xc_probe_begin); the
-! AO values with second derivatives (GGA, 10 components) or first
-! derivatives (LDA, 4) are streamed block by block (xc_probe_block).
+! are quadratic forms (xc_probe_begin_q); the AO values with second
+! derivatives (GGA, 10 components) or first derivatives (LDA, 4) are
+! streamed in superblocks (xc_probe_super).
 !######################################################################
-  subroutine xc_probe_begin(nst, k, Lfac, Rfac, rch1)
-
-    integer(is), intent(in) :: nst, k, rch1(2,nst)
-    real(dp), intent(in)    :: Lfac(nao_g,k,2,nst), Rfac(nao_g,k,2,nst)
-
-    call set_factors(nst, k, Lfac, Rfac, rch1)
-    allocate(tacc(nao_g,3,nst+1))
-    tacc = 0.0_dp
-
-  end subroutine xc_probe_begin
-
-  subroutine xc_probe_block(ib, nc2, ao)
-
-    integer(is), intent(in) :: ib, nc2
-    real(dp), intent(in)    :: ao(*)
-
-    integer(is) :: nb
-
-    if (.not. allocated(tacc)) call mrsf_error('xc_probe_block: no probe evaluation in progress')
-    if (ib < 1 .or. ib > nblocks) call mrsf_error('xc_probe_block: block index out of range')
-    if ((ncomp == 1 .and. nc2 < 4) .or. (ncomp == 4 .and. nc2 < 10)) &
-         call mrsf_error('xc_probe_block: AO derivative components missing')
-    nb = gend(ib) - gbeg(ib) + 1
-    call probe_block(ib, nb, nc2, ao)
-
-  end subroutine xc_probe_block
-
-  subroutine probe_block(ib, nb, nc2, ao)
-
-    integer(is), intent(in) :: ib, nb, nc2
-    real(dp), intent(in)    :: ao(nb,nao_g,nc2)
-
-    integer(is) :: g0, nk, v, s, t, c, g, gg, x, y, jc, nocc(2)
-    real(dp), allocatable :: psiHb(:,:,:), psiL(:,:,:), psiR(:,:,:), rho1(:,:,:), wvR(:,:,:), wv1(:,:,:)
-    real(dp), allocatable :: aowR(:,:,:), aow2R(:,:,:,:), aow1(:,:,:), aow2_1(:,:,:,:)
-    real(dp), allocatable :: PhiD(:,:,:), Phi(:,:), Amat(:,:), tmpL(:,:), tmpR(:,:)
-    real(dp) :: acc
-
-    g0 = gbeg(ib)
-    nocc(1) = nocca; nocc(2) = nocca - 2
-
-    ! hole MOs on the block (value + gradient components)
-    allocate(psiHb(nb,nocca,ncomp))
-    if (ao_cached) then
-       call copy_block(nb*nocca*ncomp, psiH(poff(ib)+1), psiHb)
-    else
-       do c = 1, ncomp
-          call dgemm('N','N', nb, nocca, nao_g, 1.0_dp, ao(1,1,c), nb, CHg, nao_g, 0.0_dp, psiHb(1,1,c), nb)
-       enddo
-    endif
-
-    ! reference potentials, their AO products and the reference densities
-    allocate(wvR(nb,ndc,2), aowR(nb,nao_g,2), aow2R(nb,nao_g,3,2))
-    do s = 1, 2
-       do c = 1, ndc
-          wvR(:,c,s) = wgt(g0:g0+nb-1)*vxc(g0:g0+nb-1,c,s)
-       enddo
-    enddo
-    call make_aow(nb, nc2, ao, wvR, aowR, aow2R)
-    allocate(PhiD(nb,nao_g,2), Phi(nb,nao_g), Amat(nb,nao_g))
-    allocate(tmpL(nb,max(kcur,nocca)), tmpR(nb,max(kcur,nocca)))
-    do s = 1, 2
-       call dgemm('N','T', nb, nao_g, nocc(s), 1.0_dp, psiHb, nb, CHg, nao_g, 0.0_dp, PhiD(1,1,s), nb)
-       call dgemm('N','N', nb, nocc(s), nao_g, 1.0_dp, aowR(1,1,s), nb, CHg, nao_g, 0.0_dp, tmpL, nb)
-       call dgemm('N','T', nb, nao_g, nocc(s), 1.0_dp, tmpL, nb, CHg, nao_g, 0.0_dp, Amat, nb)
-       call probe_reduce(nb, nc2, ao, Amat, aow2R(1,1,1,s), PhiD(1,1,s), tacc(1,1,1))
-    enddo
-
-    ! state densities
-    if (nvcur > 0) then
-       nk = kcur*2*nvcur
-       allocate(psiL(nb,nk,ncomp), psiR(nb,kcur,ncomp))
-       do c = 1, ncomp
-          call dgemm('N','N', nb, nk, nao_g, 1.0_dp, ao(1,1,c), nb, Lcur, nao_g, 0.0_dp, psiL(1,1,c), nb)
-       enddo
-       allocate(rho1(nb,ndc,2), wv1(nb,ndc,2), aow1(nb,nao_g,2), aow2_1(nb,nao_g,3,2))
-       do v = 1, nvcur
-          do s = 1, 2
-             jc = kcur*(s-1) + 2*kcur*(v-1) + 1
-             if (rch(s,v) == 1) then
-                psiR = psiHb
-             else
-                do c = 1, ncomp
-                   call dgemm('N','N', nb, kcur, nao_g, 1.0_dp, ao(1,1,c), nb, Rcur(1,1,s,v), nao_g, &
-                        0.0_dp, psiR(1,1,c), nb)
-                enddo
-             endif
-             call block_rho(nb, kcur, psiL(1,jc,1), nb*nk, psiR, nb*kcur, rho1(1,1,s))
-             ! (vxc, P^s_v): Phi = psiR L^T + psiL R^T, A = (aow R) L^T + (aow L) R^T
-             call dgemm('N','T', nb, nao_g, kcur, 1.0_dp, psiR, nb, Lcur(1,1,s,v), nao_g, 0.0_dp, Phi, nb)
-             call dgemm('N','T', nb, nao_g, kcur, 1.0_dp, psiL(1,jc,1), nb, Rcur(1,1,s,v), nao_g, &
-                  1.0_dp, Phi, nb)
-             call dgemm('N','N', nb, kcur, nao_g, 1.0_dp, aowR(1,1,s), nb, Rcur(1,1,s,v), nao_g, &
-                  0.0_dp, tmpR, nb)
-             call dgemm('N','N', nb, kcur, nao_g, 1.0_dp, aowR(1,1,s), nb, Lcur(1,1,s,v), nao_g, &
-                  0.0_dp, tmpL, nb)
-             call dgemm('N','T', nb, nao_g, kcur, 1.0_dp, tmpR, nb, Lcur(1,1,s,v), nao_g, 0.0_dp, Amat, nb)
-             call dgemm('N','T', nb, nao_g, kcur, 1.0_dp, tmpL, nb, Rcur(1,1,s,v), nao_g, 1.0_dp, Amat, nb)
-             call probe_reduce(nb, nc2, ao, Amat, aow2R(1,1,1,s), Phi, tacc(1,1,v+1))
-          enddo
-          ! (f_xc[P_v], D^t): weighted kernel potential of P_v
-          !$omp parallel do private(gg,t,y,s,x,acc)
-          do g = 1, nb
-             gg = g0 + g - 1
-             do t = 1, 2
-                do y = 1, ndc
-                   acc = 0.0_dp
-                   do s = 1, 2
-                      do x = 1, ndc
-                         acc = acc + rho1(g,x,s)*fxcw(y,t,x,s,gg)
-                      enddo
-                   enddo
-                   wv1(g,y,t) = acc
-                enddo
-             enddo
-          enddo
-          !$omp end parallel do
-          call make_aow(nb, nc2, ao, wv1, aow1, aow2_1)
-          do t = 1, 2
-             call dgemm('N','N', nb, nocc(t), nao_g, 1.0_dp, aow1(1,1,t), nb, CHg, nao_g, 0.0_dp, tmpL, nb)
-             call dgemm('N','T', nb, nao_g, nocc(t), 1.0_dp, tmpL, nb, CHg, nao_g, 0.0_dp, Amat, nb)
-             call probe_reduce(nb, nc2, ao, Amat, aow2_1(1,1,1,t), PhiD(1,1,t), tacc(1,1,v+1))
-          enddo
-       enddo
-       deallocate(psiL, psiR, rho1, wv1, aow1, aow2_1)
-    endif
-    if (allocated(taccG)) call gprobe_block(nb, g0, nc2, ao, psiHb)
-    deallocate(psiHb, wvR, aowR, aow2R, PhiD, Phi, Amat, tmpL, tmpR)
-
-  end subroutine probe_block
-
   subroutine copy_block(n, src, dst)
     integer(is), intent(in) :: n
     real(dp), intent(in)    :: src(n)
@@ -1134,354 +946,6 @@ contains
   end subroutine xc_probe_end
 
 !######################################################################
-! make_aow: aow(:,mu,s) = wv0/2 phi + sum_c wv_c d_c phi and
-! aow2(:,mu,x,s) = wv0/2 d_x phi + sum_c wv_c d_x d_c phi, both spins
-!######################################################################
-  subroutine make_aow(nb, nc2, ao, wv, aow, aow2)
-
-    integer(is), intent(in) :: nb, nc2
-    real(dp), intent(in)    :: ao(nb,nao_g,nc2), wv(nb,ndc,2)
-    real(dp), intent(out)   :: aow(nb,nao_g,2), aow2(nb,nao_g,3,2)
-
-    integer(is) :: mu, s, c, x
-
-    !$omp parallel do private(s,c,x)
-    do mu = 1, nao_g
-       do s = 1, 2
-          aow(:,mu,s) = 0.5_dp*wv(:,1,s)*ao(:,mu,1)
-          do c = 2, ncomp
-             aow(:,mu,s) = aow(:,mu,s) + wv(:,c,s)*ao(:,mu,c)
-          enddo
-          do x = 1, 3
-             aow2(:,mu,x,s) = 0.5_dp*wv(:,1,s)*ao(:,mu,1+x)
-             if (ncomp > 1) then
-                do c = 1, 3
-                   aow2(:,mu,x,s) = aow2(:,mu,x,s) + wv(:,c+1,s)*ao(:,mu,d2idx(x,c))
-                enddo
-             endif
-          enddo
-       enddo
-    enddo
-    !$omp end parallel do
-
-  end subroutine make_aow
-
-!######################################################################
-! probe_reduce: t(mu,x) += sum_g [ d_x phi(g,mu) A(g,mu) + aow2(g,mu,x) Phi(g,mu) ]
-!######################################################################
-  subroutine probe_reduce(nb, nc2, ao, Amat, aow2, Phi, t)
-
-    integer(is), intent(in)  :: nb, nc2
-    real(dp), intent(in)     :: ao(nb,nao_g,nc2), Amat(nb,nao_g), aow2(nb,nao_g,3), Phi(nb,nao_g)
-    real(dp), intent(inout)  :: t(nao_g,3)
-
-    integer(is) :: mu, x
-
-    !$omp parallel do private(x)
-    do mu = 1, nao_g
-       do x = 1, 3
-          t(mu,x) = t(mu,x) + dot_product(ao(:,mu,1+x), Amat(:,mu)) + dot_product(aow2(:,mu,x), Phi(:,mu))
-       enddo
-    enddo
-    !$omp end parallel do
-
-  end subroutine probe_reduce
-
-!######################################################################
-! xc_closed_shell_init: pre-summed spin-free kernel array of the
-! closed-shell mode, fxcw_cs(y,x,g) = w (f_aa + f_ab)(y,x)
-!######################################################################
-  subroutine xc_closed_shell_init()
-
-    integer(is) :: g, x, y
-
-    if (.not. xc_ready) call mrsf_error('xc_closed_shell_init: grid not initialised')
-    if (.not. ref_ready) call mrsf_error('xc_closed_shell_init: reference kernel not installed')
-    if (allocated(fxcw_cs)) deallocate(fxcw_cs)
-    allocate(fxcw_cs(ndc,ndc,ngrid))
-    !$omp parallel do private(x,y)
-    do g = 1, ngrid
-       do x = 1, ndc
-          do y = 1, ndc
-             fxcw_cs(y,x,g) = fxcw(y,1,x,1,g) + fxcw(y,1,x,2,g)
-          enddo
-       enddo
-    enddo
-    !$omp end parallel do
-    cs_ready = .true.
-
-  end subroutine xc_closed_shell_init
-
-!######################################################################
-! xc_kernel_cv: closed-shell CV kernel of the extended method on the
-! CV amplitudes Y_v of nvec vectors (GGA form),
-!   Vcv(j,b,v) = sum_g [ psi_j(g) aow_v(g,nu) + aowC_v(j,g) phi_nu(g) ] C_nu b
-! with aow = w [v1 phi/2 + sum_c v_c d_c phi] and aowC the same weighting
-! of the cached active-core MO values. Block-parallel: OpenMP over the
-! cached grid blocks with sequential MKL inside, per-thread work arrays
-! allocated once and per-thread accumulators reduced at the end. Per
-! block: psiL = ao L for all vectors (one dgemm per component), then
-! per vector the trial density, the kernel potential, aow (first half
-! of the stacked right operand Bst), aowC (second half of the stacked
-! left operand Ast) and ONE projection dgemm with K = 2 nb:
-!   M(j,nu) += [psi_C^T | aowC] [aow ; phi].
-! On the symmetry-unique points the irrep parts of the vectors are the
-! vectors of the pass (cv_pass).
-!######################################################################
-  subroutine xc_kernel_cv(nvec, X, Vcv)
-
-    integer(is), intent(in) :: nvec
-    real(dp), intent(in)    :: X(nvirb,ncol,nvec)
-    real(dp), intent(out)   :: Vcv(nC,nV,nvec)
-
-    integer(is)              :: v, j, b, g, p, npart
-    integer(is), allocatable :: pv(:), pg(:)
-    real(dp)                 :: zmax(0:7,nvec)
-    real(dp), allocatable    :: Xp(:,:,:), Vp(:,:,:)
-
-    if (.not. sym_on) then
-       call cv_pass(nvec, X, Vcv)
-       return
-    endif
-    zmax = 0.0_dp
-    do v = 1, nvec
-       do j = 1, nC
-          do b = 1, nV
-             g = ieor(irrPg(2+b), irrHg(j))
-             zmax(g,v) = max(zmax(g,v), abs(X(2+b,nocca+j,v)))
-          enddo
-       enddo
-    enddo
-    call find_parts(nvec, zmax, npart, pv, pg)
-    Vcv = 0.0_dp
-    if (npart == 0) return
-    allocate(Xp(nvirb,ncol,npart), Vp(nC,nV,npart))
-    Xp = 0.0_dp
-    do p = 1, npart
-       do j = 1, nC
-          do b = 1, nV
-             if (ieor(irrPg(2+b), irrHg(j)) == pg(p)) Xp(2+b,nocca+j,p) = X(2+b,nocca+j,pv(p))
-          enddo
-       enddo
-    enddo
-    call cv_pass(npart, Xp, Vp)
-    do p = 1, npart
-       do b = 1, nV
-          do j = 1, nC
-             if (ieor(irrPg(2+b), irrHg(j)) == pg(p)) Vcv(j,b,pv(p)) = Vp(j,b,p)
-          enddo
-       enddo
-    enddo
-    deallocate(Xp, Vp)
-
-  end subroutine xc_kernel_cv
-
-!######################################################################
-! cv_pass: xc_kernel_cv for vectors that need no splitting
-!######################################################################
-  subroutine cv_pass(nvec, X, Vcv)
-
-    integer(is), intent(in) :: nvec
-    real(dp), intent(in)    :: X(nvirb,ncol,nvec)
-    real(dp), intent(out)   :: Vcv(nC,nV,nvec)
-
-    real(dp), allocatable :: Lall(:,:,:), Macc(:,:,:), CCact(:,:), Yact(:,:), Vact(:,:,:)
-    real(dp), allocatable :: psiL(:,:,:), psiC(:,:,:), rho1(:,:), wv(:,:), Bst(:,:), Ast(:,:), Mth(:,:,:)
-    integer(is)           :: v, ib, nb, nbmax, nk, jj, nca, nthr
-    integer(c_int)        :: prev
-    real(dp)              :: t0, t1, tl(4)
-    logical               :: par
-
-    if (.not. xc_ready) call mrsf_error('xc_kernel_cv: grid not initialised')
-    if (.not. ao_cached) call mrsf_error('xc_kernel_cv: AO values not cached')
-    if (.not. allocated(fxcw_cs)) call mrsf_error('xc_kernel_cv: closed-shell kernel not initialised')
-    t0 = wall_time()
-
-    ! active core columns only (frozen-core holes carry no CV amplitudes)
-    nca = nC_act
-    nk  = nca*nvec
-    allocate(Lall(nao_g,nca,nvec), Macc(nca,nao_g,nvec), CCact(nao_g,nca), Yact(nV,nca))
-    do jj = 1, nca
-       CCact(:,jj) = CHg(:,cact(jj))
-    enddo
-    ! factors L_v = C_V Y_v / 2 for all vectors, (nao, nC_act, nvec)
-    do v = 1, nvec
-       do jj = 1, nca
-          Yact(:,jj) = X(3:nvirb,nocca+cact(jj),v)
-       enddo
-       call dgemm('N','N', nao_g, nca, nV, 0.5_dp, CPg(1,3), nao_g, Yact, nV, &
-            0.0_dp, Lall(1,1,v), nao_g)
-    enddo
-    Macc = 0.0_dp
-
-    nbmax = 0
-    do ib = 1, nblocks
-       nbmax = max(nbmax, gend(ib) - gbeg(ib) + 1)
-    enddo
-    nthr = 1
-    !$ nthr = omp_get_max_threads()
-    par = (nthr > 1) .and. (nblocks >= nthr)
-    tl  = 0.0_dp
-
-    !$omp parallel if(par) default(shared) private(ib, nb, prev, psiL, psiC, rho1, wv, Bst, Ast, Mth) &
-    !$omp reduction(+:tl)
-#ifdef USE_MKL
-    if (par) prev = mkl_threads_local(1_c_int)
-#endif
-    allocate(psiL(nbmax,nk,ncomp), psiC(nbmax,nca,ncomp), rho1(nbmax,ndc), wv(nbmax,ndc), &
-         Bst(2*nbmax,nao_g), Ast(nca,2*nbmax), Mth(nca,nao_g,nvec))
-    Mth = 0.0_dp
-    !$omp do schedule(dynamic)
-    do ib = 1, nblocks
-       nb = gend(ib) - gbeg(ib) + 1
-       call cv_block(nb, nbmax, nk, nca, nvec, gbeg(ib), aoc(aoff(ib)+1), psiH(poff(ib)+1), &
-            Lall, psiL, psiC, rho1, wv, Bst, Ast, Mth, tl)
-    enddo
-    !$omp end do
-    !$omp critical
-    Macc = Macc + Mth
-    !$omp end critical
-    deallocate(psiL, psiC, rho1, wv, Bst, Ast, Mth)
-#ifdef USE_MKL
-    if (par) prev = mkl_threads_local(0_c_int)
-#endif
-    !$omp end parallel
-    tcs(1:4) = tcs(1:4) + tl(1:4)
-
-    t1 = wall_time()
-    allocate(Vact(nca,nV,nvec))
-    Vcv = 0.0_dp
-    do v = 1, nvec
-       call dgemm('N','N', nca, nV, nao_g, 1.0_dp, Macc(1,1,v), nca, CPg(1,3), nao_g, &
-            0.0_dp, Vact(1,1,v), nca)
-       do jj = 1, nca
-          Vcv(cact(jj),:,v) = Vact(jj,:,v)
-       enddo
-    enddo
-    tcs(5) = tcs(5) + wall_time() - t1
-    deallocate(Lall, Macc, CCact, Yact, Vact)
-    time_xc = time_xc + wall_time() - t0
-    nxc_calls = nxc_calls + 1
-    nxc_vecs = nxc_vecs + nvec
-
-  end subroutine cv_pass
-
-!######################################################################
-! cv_block: one grid block of the CV kernel for all vectors, run by one
-! thread with sequential BLAS. tl(1:4): factor values, density and
-! potential, weighted products, projection (thread seconds).
-!######################################################################
-  subroutine cv_block(nb, nbmax, nk, nca, nvec, g0, ao, psiHb, Lall, psiL, psiC, rho1, wv, &
-       Bst, Ast, Mth, tl)
-
-    integer(is), intent(in) :: nb, nbmax, nk, nca, nvec, g0
-    real(dp), intent(in)    :: ao(nb,nao_g,ncomp), psiHb(nb,nocca,ncomp)
-    real(dp), intent(in)    :: Lall(nao_g,nca,nvec)
-    real(dp), intent(inout) :: psiL(nbmax,nk,ncomp), psiC(nbmax,nca,ncomp)
-    real(dp), intent(inout) :: rho1(nbmax,ndc), wv(nbmax,ndc)
-    real(dp), intent(inout) :: Bst(2*nbmax,nao_g), Ast(nca,2*nbmax), Mth(nca,nao_g,nvec)
-    real(dp), intent(inout) :: tl(4)
-
-    integer(is) :: c, jj, mu, g, gg, v, jc, ix, iy
-    real(dp)    :: t1, acc
-
-    ! active core MO values of the block and the block-constant halves of
-    ! the stacked operands: Ast(:,1:nb) = psi_C^T, Bst(nb+1:2nb,:) = phi
-    do c = 1, ncomp
-       do jj = 1, nca
-          psiC(1:nb,jj,c) = psiHb(1:nb,cact(jj),c)
-       enddo
-    enddo
-    do g = 1, nb
-       Ast(1:nca,g) = psiC(g,1:nca,1)
-    enddo
-    do mu = 1, nao_g
-       Bst(nb+1:2*nb,mu) = ao(1:nb,mu,1)
-    enddo
-
-    ! factor values psiL = ao L for all vectors and components
-    t1 = wall_time()
-    do c = 1, ncomp
-       call dgemm('N','N', nb, nk, nao_g, 1.0_dp, ao(1,1,c), nb, Lall, nao_g, &
-            0.0_dp, psiL(1,1,c), nbmax)
-    enddo
-    tl(1) = tl(1) + wall_time() - t1
-
-    do v = 1, nvec
-       jc = nca*(v-1)
-       ! trial density and gradient, rho = 2 psi_L psi_C
-       t1 = wall_time()
-       rho1(1:nb,:) = 0.0_dp
-       do jj = 1, nca
-          rho1(1:nb,1) = rho1(1:nb,1) + 2.0_dp*psiL(1:nb,jc+jj,1)*psiC(1:nb,jj,1)
-          do c = 2, ncomp
-             rho1(1:nb,c) = rho1(1:nb,c) + 2.0_dp*(psiL(1:nb,jc+jj,c)*psiC(1:nb,jj,1) &
-                  + psiL(1:nb,jc+jj,1)*psiC(1:nb,jj,c))
-          enddo
-       enddo
-       ! kernel potential wv(g,y) = w sum_x rho(g,x) (f_aa+f_ab)(y,x)
-       do g = 1, nb
-          gg = g0 + g - 1
-          do iy = 1, ndc
-             acc = 0.0_dp
-             do ix = 1, ndc
-                acc = acc + rho1(g,ix)*fxcw_cs(iy,ix,gg)
-             enddo
-             wv(g,iy) = acc
-          enddo
-       enddo
-       tl(2) = tl(2) + wall_time() - t1
-       ! weighted AO products (first half of Bst) and weighted active-core
-       ! MO products (second half of Ast)
-       t1 = wall_time()
-       do mu = 1, nao_g
-          Bst(1:nb,mu) = 0.5_dp*wv(1:nb,1)*ao(1:nb,mu,1)
-          do c = 2, ncomp
-             Bst(1:nb,mu) = Bst(1:nb,mu) + wv(1:nb,c)*ao(1:nb,mu,c)
-          enddo
-       enddo
-       do g = 1, nb
-          do jj = 1, nca
-             acc = 0.5_dp*wv(g,1)*psiC(g,jj,1)
-             do c = 2, ncomp
-                acc = acc + wv(g,c)*psiC(g,jj,c)
-             enddo
-             Ast(jj,nb+g) = acc
-          enddo
-       enddo
-       tl(3) = tl(3) + wall_time() - t1
-       ! projection: M(j,nu) += sum_g psi_j(g) aow(g,nu) + sum_g aowC(j,g) phi_nu(g)
-       t1 = wall_time()
-       call dgemm('N','N', nca, nao_g, 2*nb, 1.0_dp, Ast, nca, Bst, 2*nbmax, &
-            1.0_dp, Mth(1,1,v), nca)
-       tl(4) = tl(4) + wall_time() - t1
-    enddo
-
-  end subroutine cv_block
-
-!######################################################################
-! make_aow1: aow(:,mu) = wv0/2 phi + sum_c wv_c d_c phi (one spin)
-!######################################################################
-  subroutine make_aow1(nb, ao, wv, aow)
-
-    integer(is), intent(in) :: nb
-    real(dp), intent(in)    :: ao(nb,nao_g,ncomp), wv(nb,ndc)
-    real(dp), intent(out)   :: aow(nb,nao_g)
-
-    integer(is) :: mu, c
-
-    !$omp parallel do private(c)
-    do mu = 1, nao_g
-       aow(:,mu) = 0.5_dp*wv(:,1)*ao(:,mu,1)
-       do c = 2, ncomp
-          aow(:,mu) = aow(:,mu) + wv(:,c)*ao(:,mu,c)
-       enddo
-    enddo
-    !$omp end parallel do
-
-  end subroutine make_aow1
-
-!######################################################################
 ! xc_timings: print the kernel sub-step timers (diagnostics)
 !######################################################################
   subroutine xc_timings()
@@ -1495,745 +959,40 @@ contains
     write(6,'(2x,a,f10.3)') 'other                  : ', tpart(6)
     write(6,'(2x,a,f10.3,a,i0,a)') 'kernel total           : ', time_xc, ' (', nxc_calls, ' calls)'
     write(6,'(2x,a,f10.3,a,i0,a)') 'probe total            : ', time_probe, ' (', nprobe_calls, ' calls)'
-    if (nxcg_calls > 0) write(6,'(2x,a,f10.3,a,i0,a)') 'G-density potentials   : ', time_xcg, ' (', nxcg_calls, ' calls)'
-    if (sum(tcs) > 0.0_dp) then
-       write(6,'(2x,a)') 'closed-shell CV kernel (s): factor values, densities+potentials, AO products, projections, final'
-       write(6,'(2x,5f10.3)') tcs
-    endif
     flush(6)
 
   end subroutine xc_timings
 
-!######################################################################
-! xc_g_set: closed-shell kernel set at the G density (PySCF spin-0
-! derivatives of the total density; transposed PySCF arrays
-! vxc1(ngrid,nv), fxc1(ngrid,nv,nv), kxc1(ngrid,nv,nv,nv)); the grid
-! weights are folded into the kernels. have_kxc = .false. (triplets,
-! HF) leaves the third derivatives out.
-!######################################################################
-  subroutine xc_g_set(ngrid1, nv1, vxc1, fxc1, kxc1, have_kxc)
-
-    integer(is), intent(in) :: ngrid1, nv1
-    real(dp), intent(in)    :: vxc1(ngrid1,nv1), fxc1(ngrid1,nv1,nv1), kxc1(*)
-    logical, intent(in)     :: have_kxc
-
-    integer(is) :: g, x, y
-
-    if (.not. xc_ready) call mrsf_error('xc_g_set: grid not initialised')
-    if (ngrid1 /= ngrid .or. nv1 /= ndc) call mrsf_error('xc_g_set: dimension mismatch')
-    call xc_g_free()
-    allocate(vxcG(ngrid,ndc), fxcwG(ndc,ndc,ngrid))
-    vxcG = vxc1
-    !$omp parallel do private(x,y)
-    do g = 1, ngrid
-       do x = 1, ndc
-          do y = 1, ndc
-             fxcwG(y,x,g) = wgt(g)*fxc1(g,y,x)
-          enddo
-       enddo
-    enddo
-    !$omp end parallel do
-    g_have_kxc = have_kxc
-    if (have_kxc) then
-       allocate(kxcwG(ndc,ndc,ndc,ngrid))
-       call fold_kxc(ngrid, ndc, kxc1, wgt, kxcwG)
-    endif
-    g_ready = .true.
-
-  end subroutine xc_g_set
-
-  subroutine fold_kxc(ng1, nv1, kxc1, w, out)
-
-    integer(is), intent(in) :: ng1, nv1
-    real(dp), intent(in)    :: kxc1(ng1,nv1,nv1,nv1), w(ng1)
-    real(dp), intent(out)   :: out(nv1,nv1,nv1,ng1)
-
-    integer(is) :: g, x, y, z
-
-    !$omp parallel do private(x,y,z)
-    do g = 1, ng1
-       do x = 1, nv1
-          do y = 1, nv1
-             do z = 1, nv1
-                out(z,y,x,g) = w(g)*kxc1(g,z,y,x)
-             enddo
-          enddo
-       enddo
-    enddo
-    !$omp end parallel do
-
-  end subroutine fold_kxc
-
-  subroutine xc_g_free()
-
-    if (allocated(vxcG)) deallocate(vxcG)
-    if (allocated(fxcwG)) deallocate(fxcwG)
-    if (allocated(kxcwG)) deallocate(kxcwG)
-    g_ready = .false.; g_have_kxc = .false.
-
-  end subroutine xc_g_free
 
 !######################################################################
-! g_wv_f: weighted kernel potential wv(g,y) = sum_x w f(y,x) rho(g,x)
-! g_wv_k: weighted third-derivative potential
-!         wv(g,z) = sum_{x,y} w k(z,y,x) rho(g,x) rho(g,y)
-! (one spin; rho are the components of the trial density on the block)
-!######################################################################
-  subroutine xc_set_hole_weights(nocca1, lam)
-
-    integer(is), intent(in) :: nocca1
-    real(dp), intent(in)    :: lam(nocca1)
-    integer(is) :: i
-
-    if (.not. xc_ready) call mrsf_error('xc_set_hole_weights: grid not initialised')
-    if (nocca1 /= nocca) call mrsf_error('xc_set_hole_weights: dimension mismatch')
-    call xc_clear_hole_weights()
-    allocate(lamH(nocca), CHgL(nao_g,nocca))
-    lamH = lam
-    do i = 1, nocca
-       CHgL(:,i) = lamH(i)*CHg(:,i)
-    enddo
-    lam_set = .true.
-    lam_is_G = all(abs(lamH(1:nocca-1) - 1.0_dp) < 1.0e-14_dp) .and. abs(lamH(nocca)) < 1.0e-14_dp
-
-  end subroutine xc_set_hole_weights
-
-  subroutine xc_clear_hole_weights()
-
-    if (allocated(lamH)) deallocate(lamH, CHgL)
-    lam_set = .false.; lam_is_G = .true.
-
-  end subroutine xc_clear_hole_weights
-
-  subroutine xc_set_dgamma(dg)
-
-    real(dp), intent(in) :: dg(2,2)
-
-    if (.not. xc_ready) call mrsf_error('xc_set_dgamma: grid not initialised')
-    call xc_clear_dgamma()
-    allocate(BDg(nao_g,2), WDg(nao_g,2))
-    dgam_g = dg
-    BDg(:,1) = CHg(:,nocca-1); BDg(:,2) = CHg(:,nocca)
-    WDg = matmul(BDg, dgam_g)
-    dg_set = .true.
-
-  end subroutine xc_set_dgamma
-
-  subroutine xc_clear_dgamma()
-
-    if (allocated(BDg)) deallocate(BDg, WDg)
-    dgam_g = 0.0_dp
-    dg_set = .false.
-
-  end subroutine xc_clear_dgamma
-
-  ! base_amat: A = (aow1 C_H Lambda) C_H^T of the base density (published:
-  ! C_G C_G^T over the first nocca-1 hole MOs, the original calls)
-  subroutine base_amat(nb, aow1, tmp, Amat)
-
-    integer(is), intent(in) :: nb
-    real(dp), intent(in)    :: aow1(nb,nao_g)
-    real(dp), intent(inout) :: tmp(nb,*)
-    real(dp), intent(out)   :: Amat(nb,nao_g)
-    integer(is) :: nGo
-
-    nGo = nocca - 1
-    if (lam_is_G) then
-       call dgemm('N','N', nb, nGo, nao_g, 1.0_dp, aow1, nb, CHg, nao_g, 0.0_dp, tmp, nb)
-       call dgemm('N','T', nb, nao_g, nGo, 1.0_dp, tmp, nb, CHg, nao_g, 0.0_dp, Amat, nb)
-    else
-       call dgemm('N','N', nb, nocca, nao_g, 1.0_dp, aow1, nb, CHg, nao_g, 0.0_dp, tmp, nb)
-       call dgemm('N','T', nb, nao_g, nocca, 1.0_dp, tmp, nb, CHgL, nao_g, 0.0_dp, Amat, nb)
-    endif
-
-  end subroutine base_amat
-
-  ! base_phi: Phi = psi_H Lambda C_H^T (published: psi_G C_G^T)
-  subroutine base_phi(nb, psiHb, PhiG)
-
-    integer(is), intent(in) :: nb
-    real(dp), intent(in)    :: psiHb(nb,nocca,ncomp)
-    real(dp), intent(out)   :: PhiG(nb,nao_g)
-
-    if (lam_is_G) then
-       call dgemm('N','T', nb, nao_g, nocca-1, 1.0_dp, psiHb, nb, CHg, nao_g, 0.0_dp, PhiG, nb)
-    else
-       call dgemm('N','T', nb, nao_g, nocca, 1.0_dp, psiHb, nb, CHgL, nao_g, 0.0_dp, PhiG, nb)
-    endif
-
-  end subroutine base_phi
-
-  ! g_wv_k2: mixed weighted third-derivative potential
-  !          wv(g,z) = sum_{x,y} w k(z,y,x) rhoA(g,x) rhoB(g,y)
-  subroutine g_wv_k2(nb, g0, rhoA, rhoB, wv)
-
-    integer(is), intent(in) :: nb, g0
-    real(dp), intent(in)    :: rhoA(nb,ndc), rhoB(nb,ndc)
-    real(dp), intent(out)   :: wv(nb,ndc)
-
-    integer(is) :: g, gg, x, y, z
-    real(dp)    :: acc
-
-    if (.not. g_have_kxc) call mrsf_error('g_wv_k2: third derivatives not installed')
-    do g = 1, nb
-       gg = g0 + g - 1
-       do z = 1, ndc
-          acc = 0.0_dp
-          do x = 1, ndc
-             do y = 1, ndc
-                acc = acc + kxcwG(z,y,x,gg)*rhoA(g,x)*rhoB(g,y)
-             enddo
-          enddo
-          wv(g,z) = acc
-       enddo
-    enddo
-
-  end subroutine g_wv_k2
-
-  subroutine g_wv_f(nb, g0, rho, wv)
-
-    integer(is), intent(in) :: nb, g0
-    real(dp), intent(in)    :: rho(nb,ndc)
-    real(dp), intent(out)   :: wv(nb,ndc)
-
-    integer(is) :: g, gg, x, y
-    real(dp)    :: acc
-
-    do g = 1, nb
-       gg = g0 + g - 1
-       do y = 1, ndc
-          acc = 0.0_dp
-          do x = 1, ndc
-             acc = acc + fxcwG(y,x,gg)*rho(g,x)
-          enddo
-          wv(g,y) = acc
-       enddo
-    enddo
-
-  end subroutine g_wv_f
-
-  subroutine g_wv_k(nb, g0, rho, wv)
-
-    integer(is), intent(in) :: nb, g0
-    real(dp), intent(in)    :: rho(nb,ndc)
-    real(dp), intent(out)   :: wv(nb,ndc)
-
-    integer(is) :: g, gg, x, y, z
-    real(dp)    :: acc
-
-    if (.not. g_have_kxc) call mrsf_error('g_wv_k: third derivatives not installed')
-    do g = 1, nb
-       gg = g0 + g - 1
-       do z = 1, ndc
-          acc = 0.0_dp
-          do x = 1, ndc
-             do y = 1, ndc
-                acc = acc + kxcwG(z,y,x,gg)*rho(g,x)*rho(g,y)
-             enddo
-          enddo
-          wv(g,z) = acc
-       enddo
-    enddo
-
-  end subroutine g_wv_k
-
-!######################################################################
-! g_project: M(i,nu) += sum_g [ psi_i(g) aow(g,nu) + aowH_i(g) phi_nu(g) ]
-! for a weighted potential wv (one spin): aow into the first half of the
-! stacked right operand Bst (second half = phi, block constant), aowH
-! into the second half of the stacked left operand Ast (first half =
-! psi_H^T, block constant), one dgemm with K = 2 nb
-!######################################################################
-  subroutine g_project(nb, ao, psiHb, wv, Bst, Ast, Mth)
-
-    integer(is), intent(in) :: nb
-    real(dp), intent(in)    :: ao(nb,nao_g,ncomp), psiHb(nb,nocca,ncomp), wv(nb,ndc)
-    real(dp), intent(inout) :: Bst(2*nb,nao_g), Ast(nocca,2*nb), Mth(nocca,nao_g)
-
-    integer(is) :: mu, c, g, i
-    real(dp)    :: acc
-
-    do mu = 1, nao_g
-       Bst(1:nb,mu) = 0.5_dp*wv(1:nb,1)*ao(1:nb,mu,1)
-       do c = 2, ncomp
-          Bst(1:nb,mu) = Bst(1:nb,mu) + wv(1:nb,c)*ao(1:nb,mu,c)
-       enddo
-    enddo
-    do g = 1, nb
-       do i = 1, nocca
-          acc = 0.5_dp*wv(g,1)*psiHb(g,i,1)
-          do c = 2, ncomp
-             acc = acc + wv(g,c)*psiHb(g,i,c)
-          enddo
-          Ast(i,nb+g) = acc
-       enddo
-    enddo
-    call dgemm('N','N', nocca, nao_g, 2*nb, 1.0_dp, Ast, nocca, Bst, 2*nb, 1.0_dp, Mth, nocca)
-
-  end subroutine g_project
-
-!######################################################################
-! xc_g_potential: kernel potentials at the G density for the EMRSF
-! gradient in one block-parallel pass over the cached AO blocks
-! (Phase-5 pattern: OpenMP over blocks, sequential MKL inside,
-! per-thread buffers and accumulators reduced once):
-!   MM(i,nu) = sum_g [psi_i aowM(nu) + aowH_i phi_nu],  wv_M = w f rho(M)
-!            (= the projection of v[f rho(M)] on the hole MOs: V_M(H, all) = MM C)
-!   MK(i,nu) = the same for wv_K = w k rho(D_s)^2      (v[k rho(D_s)^2] on H x all)
-!   V1(mu,nu) = sum_g [aowS(mu) phi_nu + phi_mu aowS(nu)],  wv_S = w f rho(D_s)
-!            (v[f rho(D_s)] as a full AO matrix)
-! with M = LM RM^T + RM LM^T (kM columns) and D_s = LS C_C^T + C_C LS^T
-! (kS = nocca - 2 columns; C_C = the doubly occupied MOs, cached on the
-! grid as the first columns of psiH).
-!######################################################################
-  subroutine xc_g_potential(kM, LM, RM, kS, LS, MM, MK, V1)
-
-    integer(is), intent(in) :: kM, kS
-    real(dp), intent(in)    :: LM(nao_g,kM), RM(nao_g,kM), LS(nao_g,kS)
-    real(dp), intent(out)   :: MM(nocca,nao_g), MK(nocca,nao_g), V1(nao_g,nao_g)
-
-    integer(is)           :: ib, nb, nbmax, nthr
-    integer(c_int)        :: prev
-    logical               :: par
-    real(dp)              :: t0
-    real(dp), allocatable :: psiLM(:), psiRM(:), psiLS(:), rhoM(:), rhoS(:), wv(:), Bst(:), Ast(:), aowS(:)
-    real(dp), allocatable :: MthM(:,:), MthK(:,:), Vth(:,:)
-
-    if (.not. g_ready) call mrsf_error('xc_g_potential: G kernel set not installed')
-    if (.not. ao_cached) call mrsf_error('xc_g_potential: the AO values must be cached (raise mem_budget)')
-    if (kS /= nocca - 2) call mrsf_error('xc_g_potential: kS must equal the number of doubly occupied MOs')
-    t0 = wall_time()
-    nbmax = 0
-    do ib = 1, nblocks
-       nbmax = max(nbmax, gend(ib) - gbeg(ib) + 1)
-    enddo
-    nthr = 1
-    !$ nthr = omp_get_max_threads()
-    par = (nthr > 1) .and. (nblocks >= nthr)
-    MM = 0.0_dp; MK = 0.0_dp; V1 = 0.0_dp
-
-    !$omp parallel if(par) default(shared) private(ib, nb, prev, psiLM, psiRM, psiLS, rhoM, rhoS, wv, &
-    !$omp Bst, Ast, aowS, MthM, MthK, Vth)
-#ifdef USE_MKL
-    if (par) prev = mkl_threads_local(1_c_int)
-#endif
-    allocate(psiLM(nbmax*kM*ncomp), psiRM(nbmax*kM*ncomp), psiLS(nbmax*kS*ncomp), rhoM(nbmax*ndc), &
-         rhoS(nbmax*ndc), wv(nbmax*ndc), Bst(2*nbmax*nao_g), Ast(nocca*2*nbmax), aowS(nbmax*nao_g), &
-         MthM(nocca,nao_g), MthK(nocca,nao_g), Vth(nao_g,nao_g))
-    MthM = 0.0_dp; MthK = 0.0_dp; Vth = 0.0_dp
-    !$omp do schedule(dynamic)
-    do ib = 1, nblocks
-       nb = gend(ib) - gbeg(ib) + 1
-       call gpot_block(nb, gbeg(ib), aoc(aoff(ib)+1), psiH(poff(ib)+1), kM, LM, RM, kS, LS, &
-            psiLM, psiRM, psiLS, rhoM, rhoS, wv, Bst, Ast, aowS, MthM, MthK, Vth)
-    enddo
-    !$omp end do
-    !$omp critical
-    MM = MM + MthM
-    MK = MK + MthK
-    V1 = V1 + Vth
-    !$omp end critical
-    deallocate(psiLM, psiRM, psiLS, rhoM, rhoS, wv, Bst, Ast, aowS, MthM, MthK, Vth)
-#ifdef USE_MKL
-    if (par) prev = mkl_threads_local(0_c_int)
-#endif
-    !$omp end parallel
-    V1 = V1 + transpose(V1)
-    time_xcg = time_xcg + wall_time() - t0
-    nxcg_calls = nxcg_calls + 1
-
-  end subroutine xc_g_potential
-
-  subroutine gpot_block(nb, g0, ao, psiHb, kM, LM, RM, kS, LS, psiLM, psiRM, psiLS, rhoM, rhoS, &
-       wv, Bst, Ast, aowS, MthM, MthK, Vth)
-
-    integer(is), intent(in) :: nb, g0, kM, kS
-    real(dp), intent(in)    :: ao(nb,nao_g,ncomp), psiHb(nb,nocca,ncomp)
-    real(dp), intent(in)    :: LM(nao_g,kM), RM(nao_g,kM), LS(nao_g,kS)
-    real(dp), intent(inout) :: psiLM(nb,kM,ncomp), psiRM(nb,kM,ncomp), psiLS(nb,kS,ncomp)
-    real(dp), intent(inout) :: rhoM(nb,ndc), rhoS(nb,ndc), wv(nb,ndc)
-    real(dp), intent(inout) :: Bst(2*nb,nao_g), Ast(nocca,2*nb), aowS(nb,nao_g)
-    real(dp), intent(inout) :: MthM(nocca,nao_g), MthK(nocca,nao_g), Vth(nao_g,nao_g)
-
-    integer(is) :: c, g, mu
-
-    ! block-constant halves of the stacked operands
-    do g = 1, nb
-       Ast(1:nocca,g) = psiHb(g,1:nocca,1)
-    enddo
-    do mu = 1, nao_g
-       Bst(nb+1:2*nb,mu) = ao(1:nb,mu,1)
-    enddo
-    ! factor values on the block
-    do c = 1, ncomp
-       call dgemm('N','N', nb, kM, nao_g, 1.0_dp, ao(1,1,c), nb, LM, nao_g, 0.0_dp, psiLM(1,1,c), nb)
-       call dgemm('N','N', nb, kM, nao_g, 1.0_dp, ao(1,1,c), nb, RM, nao_g, 0.0_dp, psiRM(1,1,c), nb)
-       call dgemm('N','N', nb, kS, nao_g, 1.0_dp, ao(1,1,c), nb, LS, nao_g, 0.0_dp, psiLS(1,1,c), nb)
-    enddo
-    call block_rho(nb, kM, psiLM, nb*kM, psiRM, nb*kM, rhoM)
-    call block_rho(nb, kS, psiLS, nb*kS, psiHb, nb*nocca, rhoS)
-    ! v[f rho(M)] on the hole MOs
-    call g_wv_f(nb, g0, rhoM, wv)
-    call g_project(nb, ao, psiHb, wv, Bst, Ast, MthM)
-    ! v[k rho(D_s)^2] on the hole MOs
-    if (g_have_kxc) then
-       call g_wv_k(nb, g0, rhoS, wv)
-       call g_project(nb, ao, psiHb, wv, Bst, Ast, MthK)
-    endif
-    ! v[f rho(D_s)] as a full AO matrix (symmetrised by the caller)
-    call g_wv_f(nb, g0, rhoS, wv)
-    do mu = 1, nao_g
-       aowS(1:nb,mu) = 0.5_dp*wv(1:nb,1)*ao(1:nb,mu,1)
-       do c = 2, ncomp
-          aowS(1:nb,mu) = aowS(1:nb,mu) + wv(1:nb,c)*ao(1:nb,mu,c)
-       enddo
-    enddo
-    call dgemm('T','N', nao_g, nao_g, nb, 1.0_dp, aowS, nb, ao(1,1,1), nb, 1.0_dp, Vth, nao_g)
-
-  end subroutine gpot_block
-
-!######################################################################
-! xc_gprobe_set: register, after xc_probe_begin, the EMRSF densities of
-! the probe pass: per state M = LM RM^T + RM LM^T (kM columns) and
-! D_s = LS C_C^T + C_C LS^T (kS = nocca - 2). The probe then also
-! accumulates, per state,
-!   taccG(:,:,v) = (vxc_G, M) + (f_G[M], D_G) + (f_G[D_s], D_s) + (k_G[D_s, D_s]/2, D_G)
-! with D_G = 2 C_G C_G^T (G = the first nocca - 1 hole MOs), in the same
-! per-AO form as the reference probe (dE/dR_{A,x} = -2 sum_{mu in A} t).
-!######################################################################
-  subroutine xc_gprobe_set(nst, kM, LM, RM, kS, LS, use_kxc)
-
-    integer(is), intent(in) :: nst, kM, kS
-    logical, intent(in)     :: use_kxc
-    real(dp), intent(in)    :: LM(nao_g,kM,nst), RM(nao_g,kM,nst), LS(nao_g,kS,nst)
-
-    if (.not. g_ready) call mrsf_error('xc_gprobe_set: G kernel set not installed')
-    if (.not. allocated(tacc)) call mrsf_error('xc_gprobe_set: call xc_probe_begin first')
-    if (nst /= nvcur) call mrsf_error('xc_gprobe_set: state count differs from xc_probe_begin')
-    if (kS /= nocca - 2) call mrsf_error('xc_gprobe_set: kS must equal the number of doubly occupied MOs')
-    if (use_kxc .and. .not. g_have_kxc) call mrsf_error('xc_gprobe_set: third functional derivatives not installed')
-    gq_kxc = use_kxc
-    if (allocated(LMg)) deallocate(LMg, RMg, LSg)
-    if (allocated(taccG)) deallocate(taccG)
-    nstg = nst; kMg = kM; kSg = kS
-    allocate(LMg(nao_g,kM,nst), RMg(nao_g,kM,nst), LSg(nao_g,kS,nst), taccG(nao_g,3,nst))
-    LMg = LM; RMg = RM; LSg = LS
-    taccG = 0.0_dp
-
-  end subroutine xc_gprobe_set
-
-!######################################################################
-! xc_gprobe_get: the accumulated G-probe vectors (call before xc_probe_end)
-!######################################################################
-  subroutine xc_gprobe_get(tG)
-
-    real(dp), intent(out) :: tG(nao_g,3,nstg)
-
-    if (.not. allocated(taccG)) call mrsf_error('xc_gprobe_get: no G probe in progress')
-    tG = taccG
-
-  end subroutine xc_gprobe_get
-
-  subroutine gprobe_block(nb, g0, nc2, ao, psiHb)
-
-    integer(is), intent(in) :: nb, g0, nc2
-    real(dp), intent(in)    :: ao(nb,nao_g,nc2), psiHb(nb,nocca,ncomp)
-
-    integer(is) :: v, c, nGo
-    real(dp), allocatable :: wvG(:,:), aowG(:,:), aow2G(:,:,:), PhiG(:,:), Phi(:,:), Amat(:,:), tmp(:,:), tmp2(:,:)
-    real(dp), allocatable :: psiLM(:,:,:), psiRM(:,:,:), psiLS(:,:,:), rho(:,:), wv1(:,:), aow1(:,:), aow2_1(:,:,:)
-
-    nGo = nocca - 1
-    allocate(wvG(nb,ndc), aowG(nb,nao_g), aow2G(nb,nao_g,3))
-    do c = 1, ndc
-       wvG(:,c) = wgt(g0:g0+nb-1)*vxcG(g0:g0+nb-1,c)
-    enddo
-    call make_aow_1s(nb, nc2, ao, wvG, aowG, aow2G)
-    allocate(PhiG(nb,nao_g), Phi(nb,nao_g), Amat(nb,nao_g))
-    allocate(tmp(nb,max(kMg,nocca)), tmp2(nb,max(kMg,nocca)))
-    ! Phi_G = psi_H Lambda C_H^T (published: psi_G C_G^T)
-    call base_phi(nb, psiHb, PhiG)
-    allocate(psiLM(nb,kMg,ncomp), psiRM(nb,kMg,ncomp), psiLS(nb,kSg,ncomp), rho(nb,ndc), wv1(nb,ndc), &
-         aow1(nb,nao_g), aow2_1(nb,nao_g,3))
-    do v = 1, nstg
-       do c = 1, ncomp
-          call dgemm('N','N', nb, kMg, nao_g, 1.0_dp, ao(1,1,c), nb, LMg(1,1,v), nao_g, 0.0_dp, psiLM(1,1,c), nb)
-          call dgemm('N','N', nb, kMg, nao_g, 1.0_dp, ao(1,1,c), nb, RMg(1,1,v), nao_g, 0.0_dp, psiRM(1,1,c), nb)
-          call dgemm('N','N', nb, kSg, nao_g, 1.0_dp, ao(1,1,c), nb, LSg(1,1,v), nao_g, 0.0_dp, psiLS(1,1,c), nb)
-       enddo
-       ! (vxc_G, M): Phi = psiRM LM^T + psiLM RM^T, A = (aowG RM) LM^T + (aowG LM) RM^T
-       call dgemm('N','T', nb, nao_g, kMg, 1.0_dp, psiRM, nb, LMg(1,1,v), nao_g, 0.0_dp, Phi, nb)
-       call dgemm('N','T', nb, nao_g, kMg, 1.0_dp, psiLM, nb, RMg(1,1,v), nao_g, 1.0_dp, Phi, nb)
-       call dgemm('N','N', nb, kMg, nao_g, 1.0_dp, aowG, nb, RMg(1,1,v), nao_g, 0.0_dp, tmp, nb)
-       call dgemm('N','N', nb, kMg, nao_g, 1.0_dp, aowG, nb, LMg(1,1,v), nao_g, 0.0_dp, tmp2, nb)
-       call dgemm('N','T', nb, nao_g, kMg, 1.0_dp, tmp, nb, LMg(1,1,v), nao_g, 0.0_dp, Amat, nb)
-       call dgemm('N','T', nb, nao_g, kMg, 1.0_dp, tmp2, nb, RMg(1,1,v), nao_g, 1.0_dp, Amat, nb)
-       call probe_reduce(nb, nc2, ao, Amat, aow2G, Phi, taccG(1,1,v))
-       ! (f_G[M], D_G): D_G = 2 C_G C_G^T, Phi_G carries C_G C_G^T (factor 2)
-       call block_rho(nb, kMg, psiLM, nb*kMg, psiRM, nb*kMg, rho)
-       call g_wv_f(nb, g0, rho, wv1)
-       wv1 = 2.0_dp*wv1
-       call make_aow_1s(nb, nc2, ao, wv1, aow1, aow2_1)
-       call base_amat(nb, aow1, tmp, Amat)
-       call probe_reduce(nb, nc2, ao, Amat, aow2_1, PhiG, taccG(1,1,v))
-       ! kernel terms of the singlet CV block only
-       if (.not. gq_kxc) cycle
-       ! (f_G[D_s], D_s): Phi = psi_C LS^T + psiLS C_C^T, A = (aow C_C) LS^T + (aow LS) C_C^T
-       call block_rho(nb, kSg, psiLS, nb*kSg, psiHb, nb*nocca, rho)
-       call g_wv_f(nb, g0, rho, wv1)
-       call make_aow_1s(nb, nc2, ao, wv1, aow1, aow2_1)
-       call dgemm('N','T', nb, nao_g, kSg, 1.0_dp, psiHb, nb, LSg(1,1,v), nao_g, 0.0_dp, Phi, nb)
-       call dgemm('N','T', nb, nao_g, kSg, 1.0_dp, psiLS, nb, CHg, nao_g, 1.0_dp, Phi, nb)
-       call dgemm('N','N', nb, kSg, nao_g, 1.0_dp, aow1, nb, CHg, nao_g, 0.0_dp, tmp, nb)
-       call dgemm('N','N', nb, kSg, nao_g, 1.0_dp, aow1, nb, LSg(1,1,v), nao_g, 0.0_dp, tmp2, nb)
-       call dgemm('N','T', nb, nao_g, kSg, 1.0_dp, tmp, nb, LSg(1,1,v), nao_g, 0.0_dp, Amat, nb)
-       call dgemm('N','T', nb, nao_g, kSg, 1.0_dp, tmp2, nb, CHg, nao_g, 1.0_dp, Amat, nb)
-       call probe_reduce(nb, nc2, ao, Amat, aow2_1, Phi, taccG(1,1,v))
-       ! (k_G[D_s, D_s]/2, D_G) = (k_G[D_s, D_s], C_G C_G^T)
-       call g_wv_k(nb, g0, rho, wv1)
-       call make_aow_1s(nb, nc2, ao, wv1, aow1, aow2_1)
-       call base_amat(nb, aow1, tmp, Amat)
-       call probe_reduce(nb, nc2, ao, Amat, aow2_1, PhiG, taccG(1,1,v))
-    enddo
-    deallocate(wvG, aowG, aow2G, PhiG, Phi, Amat, tmp, tmp2, psiLM, psiRM, psiLS, rho, wv1, aow1, aow2_1)
-
-  end subroutine gprobe_block
-
-!######################################################################
-! make_aow_1s: one-spin version of make_aow
-!######################################################################
-  subroutine make_aow_1s(nb, nc2, ao, wv, aow, aow2)
-
-    integer(is), intent(in) :: nb, nc2
-    real(dp), intent(in)    :: ao(nb,nao_g,nc2), wv(nb,ndc)
-    real(dp), intent(out)   :: aow(nb,nao_g), aow2(nb,nao_g,3)
-
-    integer(is) :: mu, c, x
-
-    !$omp parallel do private(c,x)
-    do mu = 1, nao_g
-       aow(:,mu) = 0.5_dp*wv(:,1)*ao(:,mu,1)
-       do c = 2, ncomp
-          aow(:,mu) = aow(:,mu) + wv(:,c)*ao(:,mu,c)
-       enddo
-       do x = 1, 3
-          aow2(:,mu,x) = 0.5_dp*wv(:,1)*ao(:,mu,1+x)
-          if (ncomp > 1) then
-             do c = 1, 3
-                aow2(:,mu,x) = aow2(:,mu,x) + wv(:,c+1)*ao(:,mu,d2idx(x,c))
-             enddo
-          endif
-       enddo
-    enddo
-    !$omp end parallel do
-
-  end subroutine make_aow_1s
-
-!######################################################################
-! xc_g_density: density (value and gradient) of the closed-shell
-! configuration G = the first nocca-1 hole MOs doubly occupied, from the
-! cached hole-MO values: rho(g,1) = 2 sum_i psi_i^2, rho(g,1+x) = 4 sum_i psi_i d_x psi_i
-!######################################################################
-  subroutine xc_g_density(rho)
-
-    real(dp), intent(out) :: rho(ngrid,ndc)
-
-    integer(is) :: ib, nb
-
-    if (.not. xc_ready) call mrsf_error('xc_g_density: grid not initialised')
-    if (.not. ao_cached) call mrsf_error('xc_g_density: the AO values must be cached (raise mem_budget)')
-    !$omp parallel do private(nb)
-    do ib = 1, nblocks
-       nb = gend(ib) - gbeg(ib) + 1
-       call gdens_block(nb, gbeg(ib), nocca-1, psiH(poff(ib)+1), rho)
-    enddo
-    !$omp end parallel do
-
-  end subroutine xc_g_density
-
-  subroutine gdens_block(nb, g0, nGo, psib, rho)
-
-    integer(is), intent(in)  :: nb, g0, nGo
-    real(dp), intent(in)     :: psib(nb,nocca,ncomp)
-    real(dp), intent(inout)  :: rho(ngrid,ndc)
-
-    integer(is) :: g, x
-
-    do g = 1, nb
-       rho(g0+g-1,1) = 2.0_dp*sum(psib(g,1:nGo,1)**2)
-       do x = 2, ndc
-          rho(g0+g-1,x) = 4.0_dp*sum(psib(g,1:nGo,1)*psib(g,1:nGo,x))
-       enddo
-    enddo
-
-  end subroutine gdens_block
-
-!######################################################################
-! xc_g_vxc_ao: AO matrix of the XC potential of the G density,
-! V = T + T^T, T = sum_g aow_G(g) phi(g)^T (PySCF nr_rks convention),
-! from the cached AO values and the installed vxc_G; block-parallel
-!######################################################################
-  subroutine xc_g_vxc_ao(V)
-
-    real(dp), intent(out) :: V(nao_g,nao_g)
-
-    integer(is)           :: ib, nb, nbmax, nthr
-    integer(c_int)        :: prev
-    logical               :: par
-    real(dp)              :: t0
-    real(dp), allocatable :: wv(:), aow(:), Vth(:,:)
-
-    if (.not. g_ready) call mrsf_error('xc_g_vxc_ao: G kernel set not installed')
-    if (.not. ao_cached) call mrsf_error('xc_g_vxc_ao: the AO values must be cached (raise mem_budget)')
-    t0 = wall_time()
-    nbmax = 0
-    do ib = 1, nblocks
-       nbmax = max(nbmax, gend(ib) - gbeg(ib) + 1)
-    enddo
-    nthr = 1
-    !$ nthr = omp_get_max_threads()
-    par = (nthr > 1) .and. (nblocks >= nthr)
-    V = 0.0_dp
-
-    !$omp parallel if(par) default(shared) private(ib, nb, prev, wv, aow, Vth)
-#ifdef USE_MKL
-    if (par) prev = mkl_threads_local(1_c_int)
-#endif
-    allocate(wv(nbmax*ndc), aow(nbmax*nao_g), Vth(nao_g,nao_g))
-    Vth = 0.0_dp
-    !$omp do schedule(dynamic)
-    do ib = 1, nblocks
-       nb = gend(ib) - gbeg(ib) + 1
-       call gvxc_block(nb, gbeg(ib), aoc(aoff(ib)+1), wv, aow, Vth)
-    enddo
-    !$omp end do
-    !$omp critical
-    V = V + Vth
-    !$omp end critical
-    deallocate(wv, aow, Vth)
-#ifdef USE_MKL
-    if (par) prev = mkl_threads_local(0_c_int)
-#endif
-    !$omp end parallel
-    V = V + transpose(V)
-    time_xcg = time_xcg + wall_time() - t0
-    nxcg_calls = nxcg_calls + 1
-
-  end subroutine xc_g_vxc_ao
-
-  subroutine gvxc_block(nb, g0, ao, wv, aow, Vth)
-
-    integer(is), intent(in) :: nb, g0
-    real(dp), intent(in)    :: ao(nb,nao_g,ncomp)
-    real(dp), intent(inout) :: wv(nb,ndc), aow(nb,nao_g), Vth(nao_g,nao_g)
-
-    integer(is) :: c, mu
-
-    do c = 1, ndc
-       wv(:,c) = wgt(g0:g0+nb-1)*vxcG(g0:g0+nb-1,c)
-    enddo
-    do mu = 1, nao_g
-       aow(:,mu) = 0.5_dp*wv(:,1)*ao(:,mu,1)
-       do c = 2, ncomp
-          aow(:,mu) = aow(:,mu) + wv(:,c)*ao(:,mu,c)
-       enddo
-    enddo
-    call dgemm('T','N', nao_g, nao_g, nb, 1.0_dp, aow, nb, ao(1,1,1), nb, 1.0_dp, Vth, nao_g)
-
-  end subroutine gvxc_block
-
-!######################################################################
-! xc_cs_from_g: the closed-shell kernel array of the extended method's
-! CV block from the installed G set, fxcw_cs = fac * fxcwG
-!######################################################################
-  subroutine xc_cs_from_g(fac)
-
-    real(dp), intent(in) :: fac
-
-    integer(is) :: g
-
-    if (.not. g_ready) call mrsf_error('xc_cs_from_g: G kernel set not installed')
-    if (allocated(fxcw_cs)) deallocate(fxcw_cs)
-    allocate(fxcw_cs(ndc,ndc,ngrid))
-    !$omp parallel do
-    do g = 1, ngrid
-       fxcw_cs(:,:,g) = fac*fxcwG(:,:,g)
-    enddo
-    !$omp end parallel do
-    cs_ready = .true.
-
-  end subroutine xc_cs_from_g
-
-!######################################################################
-! Quadratic-form probe (Part XIII): every probe density is P = B S B^T in
-! the basis B = [C_H (hole MOs, cached on the grid) | Bexp (explicit AO
-! columns)]: per state the alpha and beta relaxed densities (kinds 1, 2)
-! and, for the extended method, the F^G density M (kind 3) and the CV
-! trial density D_s (kind 4). The AO values with second derivatives are
-! streamed in superblocks of consecutive cache blocks (xc_probe_super),
-! processed in parallel over the cache blocks with sequential BLAS.
+! xc_probe_begin_q: every probe density is P = B S B^T in the basis
+! B = [C_H (hole MOs, cached on the grid) | Bexp (explicit AO columns)]:
+! per state the alpha and beta relaxed densities (kinds 1, 2), with
+! nb(kind,state) columns of B, idx their numbers and S the coefficients.
 ! Per term: rho = sum_ab psi_a S_ab psi_b, Phi = psi_B W^T, A = (aow B) W^T,
-! W = B S; the kernel terms (f[P], D) use the reference densities as today.
+! W = B S; the kernel terms (f[P], D) use the reference densities.
 !######################################################################
-  subroutine xc_probe_begin_q(nst, nexp, Bexp, maxnb, nb, idx, S, with_g, with_kxc)
+  subroutine xc_probe_begin_q(nst, nexp, Bexp, maxnb, nb, idx, S)
 
     integer(is), intent(in) :: nst, nexp, maxnb
     real(dp), intent(in)    :: Bexp(nao_g,max(nexp,1))
-    integer(is), intent(in) :: nb(4,nst), idx(maxnb,4,nst)
-    real(dp), intent(in)    :: S(maxnb,maxnb,4,nst)
-    logical, intent(in)     :: with_g, with_kxc
-
-    call probe_begin_impl(nst, nexp, Bexp, maxnb, 4_is, nb, idx, S, with_g, with_kxc, .false.)
-
-  end subroutine xc_probe_begin_q
-
-!######################################################################
-! xc_probe_begin_q2: as xc_probe_begin_q with a fifth term kind, T^cv of
-! the Pi parent, and the E_W probe terms (f[Dg], T), (f[T], Dg) and
-! (2 k[T,Dg], D_base/2) switched on by with_w (needs xc_set_dgamma and the
-! third derivatives of the installed kernel set)
-!######################################################################
-  subroutine xc_probe_begin_q2(nst, nexp, Bexp, maxnb, nb, idx, S, with_g, with_kxc, with_w)
-
-    integer(is), intent(in) :: nst, nexp, maxnb
-    real(dp), intent(in)    :: Bexp(nao_g,max(nexp,1))
-    integer(is), intent(in) :: nb(5,nst), idx(maxnb,5,nst)
-    real(dp), intent(in)    :: S(maxnb,maxnb,5,nst)
-    logical, intent(in)     :: with_g, with_kxc, with_w
-
-    call probe_begin_impl(nst, nexp, Bexp, maxnb, 5_is, nb, idx, S, with_g, with_kxc, with_w)
-
-  end subroutine xc_probe_begin_q2
-
-  subroutine probe_begin_impl(nst, nexp, Bexp, maxnb, nk, nb, idx, S, with_g, with_kxc, with_w)
-
-    integer(is), intent(in) :: nst, nexp, maxnb, nk
-    real(dp), intent(in)    :: Bexp(nao_g,max(nexp,1))
-    integer(is), intent(in) :: nb(nk,nst), idx(maxnb,nk,nst)
-    real(dp), intent(in)    :: S(maxnb,maxnb,nk,nst)
-    logical, intent(in)     :: with_g, with_kxc, with_w
+    integer(is), intent(in) :: nb(2,nst), idx(maxnb,2,nst)
+    real(dp), intent(in)    :: S(maxnb,maxnb,2,nst)
 
     integer(is) :: v, t, a, j, nbt
 
     if (.not. xc_ready) call mrsf_error('xc_probe_begin_q: grid not initialised')
     if (.not. ref_ready) call mrsf_error('xc_probe_begin_q: reference kernel not installed')
     if (.not. ao_cached) call mrsf_error('xc_probe_begin_q: the AO values must be cached (raise mem_budget)')
-    if (with_g .and. .not. g_ready) call mrsf_error('xc_probe_begin_q: G kernel set not installed')
-    if (with_g .and. with_kxc .and. .not. g_have_kxc) &
-         call mrsf_error('xc_probe_begin_q: third functional derivatives not installed')
-    if (with_w .and. (nk < 5 .or. .not. with_g)) call mrsf_error('xc_probe_begin_q2: E_W terms need the T term and with_g')
-    if (with_w .and. .not. dg_set) call mrsf_error('xc_probe_begin_q2: Dgamma not set (xc_set_dgamma)')
-    if (with_w .and. .not. g_have_kxc) call mrsf_error('xc_probe_begin_q2: third functional derivatives not installed')
-    if (with_w .and. maxnb < 2) call mrsf_error('xc_probe_begin_q2: maxnb must be at least 2')
     call xc_cleanup()
-    nst_q = nst; nexp_q = nexp; maxnb_q = maxnb; gq = with_g; gq_kxc = (with_g .and. with_kxc); gq_w = with_w
-    nvcur = nst; nstg = merge(nst, 0_is, with_g); kcur = 0
-    allocate(Bexp_q(nao_g,max(nexp,1)), nbq(nk,nst), idxq(maxnb,nk,nst), Sq(maxnb,maxnb,nk,nst))
-    allocate(Bq(nao_g,maxnb,nk,nst), Wq(nao_g,maxnb,nk,nst))
+    nst_q = nst; nexp_q = nexp; maxnb_q = maxnb
+    nvcur = nst; kcur = 0
+    allocate(Bexp_q(nao_g,max(nexp,1)), nbq(2,nst), idxq(maxnb,2,nst), Sq(maxnb,maxnb,2,nst))
+    allocate(Bq(nao_g,maxnb,2,nst), Wq(nao_g,maxnb,2,nst))
     Bexp_q = Bexp; nbq = nb; idxq = idx; Sq = S
     Bq = 0.0_dp; Wq = 0.0_dp
     do v = 1, nst
-       do t = 1, nk
+       do t = 1, 2
           nbt = nb(t,v)
           if (nbt > maxnb) call mrsf_error('xc_probe_begin_q: term too long')
           do a = 1, nbt
@@ -2250,13 +1009,10 @@ contains
        enddo
     enddo
     allocate(tacc(nao_g,3,nst+1)); tacc = 0.0_dp
-    if (with_g) then
-       allocate(taccG(nao_g,3,nst)); taccG = 0.0_dp
-    endif
     probe_q = .true.
     tstart = wall_time()
 
-  end subroutine probe_begin_impl
+  end subroutine xc_probe_begin_q
 
 !######################################################################
 ! xc_probe_super: the AO values (nc2 components) of the ng points of the
@@ -2271,8 +1027,7 @@ contains
     integer(c_int)        :: prev
     logical               :: par
     real(dp), allocatable :: aob(:), psiHb(:), psiE(:), psiB(:), Tq(:), rho(:), wv(:), aowR(:), aow2R(:), &
-                             aow1(:), aow21(:), PhiD(:), Phi(:), Amat(:), tmp(:), wvG(:), aowG(:), aow2G(:), &
-                             PhiG(:), tth(:,:,:), tGth(:,:,:), rhoDg(:), aowDg(:), aow2Dg(:)
+                             aow1(:), aow21(:), PhiD(:), Phi(:), Amat(:), tmp(:), tth(:,:,:)
 
     if (.not. probe_q) call mrsf_error('xc_probe_super: no quadratic-form probe in progress')
     if (ib0 < 1 .or. ib0 + nsub - 1 > nblocks) call mrsf_error('xc_probe_super: block range out of range')
@@ -2289,7 +1044,7 @@ contains
     par = (nthr > 1) .and. (nsub > 1)
 
     !$omp parallel if(par) default(shared) private(ib, nb, off, prev, aob, psiHb, psiE, psiB, Tq, rho, wv, &
-    !$omp aowR, aow2R, aow1, aow21, PhiD, Phi, Amat, tmp, wvG, aowG, aow2G, PhiG, tth, tGth, rhoDg, aowDg, aow2Dg)
+    !$omp aowR, aow2R, aow1, aow21, PhiD, Phi, Amat, tmp, tth)
 #ifdef USE_MKL
     if (par) prev = mkl_threads_local(1_c_int)
 #endif
@@ -2297,9 +1052,8 @@ contains
          psiB(nbmax*maxnb_q*ncomp), Tq(nbmax*maxnb_q), rho(nbmax*ndc*2), wv(nbmax*ndc*2), &
          aowR(nbmax*nao_g*2), aow2R(nbmax*nao_g*3*2), aow1(nbmax*nao_g*2), aow21(nbmax*nao_g*3*2), &
          PhiD(nbmax*nao_g*2), Phi(nbmax*nao_g), Amat(nbmax*nao_g), tmp(nbmax*max(maxnb_q,nocca)), &
-         wvG(nbmax*ndc), aowG(nbmax*nao_g), aow2G(nbmax*nao_g*3), PhiG(nbmax*nao_g), &
-         tth(nao_g,3,nst+1), tGth(nao_g,3,max(nst,1)), rhoDg(nbmax*ndc), aowDg(nbmax*nao_g), aow2Dg(nbmax*nao_g*3))
-    tth = 0.0_dp; tGth = 0.0_dp
+         tth(nao_g,3,nst+1))
+    tth = 0.0_dp
     !$omp do schedule(dynamic)
     do ib = ib0, ib0+nsub-1
        nb  = gend(ib) - gbeg(ib) + 1
@@ -2307,15 +1061,13 @@ contains
        call copy_sub(ng, nb, off, nao_g*nc2, ao, aob)
        call copy_block(nb*nocca*ncomp, psiH(poff(ib)+1), psiHb)
        call probe_q_block(nb, gbeg(ib), nc2, aob, psiHb, psiE, psiB, Tq, rho, wv, aowR, aow2R, aow1, aow21, &
-            PhiD, Phi, Amat, tmp, wvG, aowG, aow2G, PhiG, tth, tGth, rhoDg, aowDg, aow2Dg)
+            PhiD, Phi, Amat, tmp, tth)
     enddo
     !$omp end do
     !$omp critical
     tacc = tacc + tth
-    if (gq) taccG = taccG + tGth
     !$omp end critical
-    deallocate(aob, psiHb, psiE, psiB, Tq, rho, wv, aowR, aow2R, aow1, aow21, PhiD, Phi, Amat, tmp, &
-         wvG, aowG, aow2G, PhiG, tth, tGth, rhoDg, aowDg, aow2Dg)
+    deallocate(aob, psiHb, psiE, psiB, Tq, rho, wv, aowR, aow2R, aow1, aow21, PhiD, Phi, Amat, tmp, tth)
 #ifdef USE_MKL
     if (par) prev = mkl_threads_local(0_c_int)
 #endif
@@ -2334,7 +1086,7 @@ contains
   end subroutine copy_sub
 
   subroutine probe_q_block(nb, g0, nc2, ao, psiHb, psiE, psiB, Tq, rho, wv, aowR, aow2R, aow1, aow21, &
-       PhiD, Phi, Amat, tmp, wvG, aowG, aow2G, PhiG, tth, tGth, rhoDg, aowDg, aow2Dg)
+       PhiD, Phi, Amat, tmp, tth)
 
     integer(is), intent(in) :: nb, g0, nc2
     real(dp), intent(in)    :: ao(nb,nao_g,nc2), psiHb(nb,nocca,ncomp)
@@ -2342,15 +1094,12 @@ contains
     real(dp), intent(inout) :: rho(nb,ndc,2), wv(nb,ndc,2), aowR(nb,nao_g,2), aow2R(nb,nao_g,3,2)
     real(dp), intent(inout) :: aow1(nb,nao_g,2), aow21(nb,nao_g,3,2), PhiD(nb,nao_g,2), Phi(nb,nao_g)
     real(dp), intent(inout) :: Amat(nb,nao_g), tmp(nb,max(maxnb_q,nocca))
-    real(dp), intent(inout) :: wvG(nb,ndc), aowG(nb,nao_g), aow2G(nb,nao_g,3), PhiG(nb,nao_g)
-    real(dp), intent(inout) :: tth(nao_g,3,nst_q+1), tGth(nao_g,3,max(nst_q,1))
-    real(dp), intent(inout) :: rhoDg(nb,ndc), aowDg(nb,nao_g), aow2Dg(nb,nao_g,3)
+    real(dp), intent(inout) :: tth(nao_g,3,nst_q+1)
 
-    integer(is) :: v, s, t, c, g, gg, x, y, nocc(2), nGo, nbt, idxDg(2)
-    real(dp)    :: acc, SDg(2,2)
+    integer(is) :: v, s, t, c, g, gg, x, y, nocc(2), nbt
+    real(dp)    :: acc
 
     nocc(1) = nocca; nocc(2) = nocca - 2
-    nGo = nocca - 1
 
     ! reference potentials, their AO products and the reference densities
     do s = 1, 2
@@ -2373,22 +1122,6 @@ contains
           call dgemm('N','N', nb, nexp_q, nao_g, 1.0_dp, ao(1,1,c), nb, Bexp_q, nao_g, 0.0_dp, psiE(1,1,c), nb)
        enddo
     endif
-    if (gq) then
-       do c = 1, ndc
-          wvG(:,c) = wgt(g0:g0+nb-1)*vxcG(g0:g0+nb-1,c)
-       enddo
-       call make_aow_1s_s(nb, nc2, ao, wvG, aowG, aow2G)
-       call base_phi(nb, psiHb, PhiG)
-       if (gq_w) then
-          ! the (block-constant) Dgamma density and the AO products of its kernel potential
-          idxDg(1) = nocca - 1; idxDg(2) = nocca
-          SDg = dgam_g
-          call qf_density(nb, 2_is, 2_is, nexp_q, idxDg, SDg, psiHb, psiE, psiB, Tq, rhoDg)
-          call g_wv_f(nb, g0, rhoDg, wv(1,1,1))
-          call make_aow_1s_s(nb, nc2, ao, wv(1,1,1), aowDg, aow2Dg)
-       endif
-    endif
-
     do v = 1, nst_q
        ! (vxc^s, P^s_v) and the densities of P^s_v
        do s = 1, 2
@@ -2418,53 +1151,6 @@ contains
           call dgemm('N','T', nb, nao_g, nocc(t), 1.0_dp, tmp, nb, CHg, nao_g, 0.0_dp, Amat, nb)
           call probe_reduce_s(nb, nc2, ao, Amat, aow21(1,1,1,t), PhiD(1,1,t), tth(1,1,v+1))
        enddo
-       if (.not. gq) cycle
-       ! --- G-density terms of the extended method ---
-       ! (vxc_G, M)
-       nbt = nbq(3,v)
-       call term_density(nb, nbt, idxq(1,3,v), Sq(1,1,3,v), psiHb, psiE, psiB, Tq, rho(1,1,1))
-       call term_phi_a(nb, nbt, psiB, Bq(1,1,3,v), Wq(1,1,3,v), aowG, tmp, Phi, Amat)
-       call probe_reduce_s(nb, nc2, ao, Amat, aow2G, Phi, tGth(1,1,v))
-       ! (f_G[M], D_base), D_base = 2 C_H Lambda C_H^T (Phi_G carries C_H Lambda C_H^T: factor 2)
-       call g_wv_f(nb, g0, rho(1,1,1), wv(1,1,1))
-       wv(:,:,1) = 2.0_dp*wv(:,:,1)
-       call make_aow_1s_s(nb, nc2, ao, wv(1,1,1), aow1(1,1,1), aow21(1,1,1,1))
-       call base_amat(nb, aow1(1,1,1), tmp, Amat)
-       call probe_reduce_s(nb, nc2, ao, Amat, aow21(1,1,1,1), PhiG, tGth(1,1,v))
-       if (gq_w) then
-          ! --- linearised XC term of the Pi parent, E_W = int rho_T f rho_Dg ---
-          ! (f[Dg], T): the Dgamma potential against the density of T^cv (kind 5)
-          nbt = nbq(5,v)
-          call term_density(nb, nbt, idxq(1,5,v), Sq(1,1,5,v), psiHb, psiE, psiB, Tq, rho(1,1,2))
-          call term_phi_a(nb, nbt, psiB, Bq(1,1,5,v), Wq(1,1,5,v), aowDg, tmp, Phi, Amat)
-          call probe_reduce_s(nb, nc2, ao, Amat, aow2Dg, Phi, tGth(1,1,v))
-          ! (f[T], Dg): the potential of rho_T against the Dgamma density
-          call g_wv_f(nb, g0, rho(1,1,2), wv(1,1,1))
-          call make_aow_1s_s(nb, nc2, ao, wv(1,1,1), aow1(1,1,1), aow21(1,1,1,1))
-          call dgemm('N','T', nb, nao_g, 2_is, 1.0_dp, psiHb(1,nocca-1,1), nb, WDg, nao_g, 0.0_dp, Phi, nb)
-          call dgemm('N','N', nb, 2_is, nao_g, 1.0_dp, aow1(1,1,1), nb, BDg, nao_g, 0.0_dp, tmp, nb)
-          call dgemm('N','T', nb, nao_g, 2_is, 1.0_dp, tmp, nb, WDg, nao_g, 0.0_dp, Amat, nb)
-          call probe_reduce_s(nb, nc2, ao, Amat, aow21(1,1,1,1), Phi, tGth(1,1,v))
-          ! (2 k[T, Dg], D_base/2): mixed third-derivative term
-          call g_wv_k2(nb, g0, rho(1,1,2), rhoDg, wv(1,1,1))
-          wv(:,:,1) = 2.0_dp*wv(:,:,1)
-          call make_aow_1s_s(nb, nc2, ao, wv(1,1,1), aow1(1,1,1), aow21(1,1,1,1))
-          call base_amat(nb, aow1(1,1,1), tmp, Amat)
-          call probe_reduce_s(nb, nc2, ao, Amat, aow21(1,1,1,1), PhiG, tGth(1,1,v))
-       endif
-       if (.not. gq_kxc) cycle
-       ! (f_G[D_s], D_s)
-       nbt = nbq(4,v)
-       call term_density(nb, nbt, idxq(1,4,v), Sq(1,1,4,v), psiHb, psiE, psiB, Tq, rho(1,1,2))
-       call g_wv_f(nb, g0, rho(1,1,2), wv(1,1,1))
-       call make_aow_1s_s(nb, nc2, ao, wv(1,1,1), aow1(1,1,1), aow21(1,1,1,1))
-       call term_phi_a(nb, nbt, psiB, Bq(1,1,4,v), Wq(1,1,4,v), aow1(1,1,1), tmp, Phi, Amat)
-       call probe_reduce_s(nb, nc2, ao, Amat, aow21(1,1,1,1), Phi, tGth(1,1,v))
-       ! (k_G[D_s, D_s]/2, D_base) = (k_G[D_s, D_s], C_H Lambda C_H^T)
-       call g_wv_k(nb, g0, rho(1,1,2), wv(1,1,1))
-       call make_aow_1s_s(nb, nc2, ao, wv(1,1,1), aow1(1,1,1), aow21(1,1,1,1))
-       call base_amat(nb, aow1(1,1,1), tmp, Amat)
-       call probe_reduce_s(nb, nc2, ao, Amat, aow21(1,1,1,1), PhiG, tGth(1,1,v))
     enddo
 
   end subroutine probe_q_block
@@ -2499,8 +1185,9 @@ contains
 
   end subroutine term_phi_a
 
-  ! serial variants of make_aow / make_aow_1s / probe_reduce (called inside
-  ! the parallel region of xc_probe_super)
+  ! aow = wv0/2 phi + sum_c wv_c d_c phi and aow2_x = wv0/2 d_x phi + sum_c
+  ! wv_c d_x d_c phi, both spins (called inside the parallel region of
+  ! xc_probe_super, as probe_reduce_s)
   subroutine make_aow_s(nb, nc2, ao, wv, aow, aow2)
 
     integer(is), intent(in) :: nb, nc2
@@ -2528,31 +1215,6 @@ contains
 
   end subroutine make_aow_s
 
-  subroutine make_aow_1s_s(nb, nc2, ao, wv, aow, aow2)
-
-    integer(is), intent(in) :: nb, nc2
-    real(dp), intent(in)    :: ao(nb,nao_g,nc2), wv(nb,ndc)
-    real(dp), intent(out)   :: aow(nb,nao_g), aow2(nb,nao_g,3)
-
-    integer(is) :: mu, c, x
-
-    do mu = 1, nao_g
-       aow(:,mu) = 0.5_dp*wv(:,1)*ao(:,mu,1)
-       do c = 2, ncomp
-          aow(:,mu) = aow(:,mu) + wv(:,c)*ao(:,mu,c)
-       enddo
-       do x = 1, 3
-          aow2(:,mu,x) = 0.5_dp*wv(:,1)*ao(:,mu,1+x)
-          if (ncomp > 1) then
-             do c = 1, 3
-                aow2(:,mu,x) = aow2(:,mu,x) + wv(:,c+1)*ao(:,mu,d2idx(x,c))
-             enddo
-          endif
-       enddo
-    enddo
-
-  end subroutine make_aow_1s_s
-
   subroutine probe_reduce_s(nb, nc2, ao, Amat, aow2, Phi, t)
 
     integer(is), intent(in)  :: nb, nc2
@@ -2568,252 +1230,6 @@ contains
     enddo
 
   end subroutine probe_reduce_s
-
-!######################################################################
-! xc_g_potential_q: the G-density kernel potentials of the EMRSF
-! gradient (as xc_g_potential) for the densities given as quadratic
-! forms in the basis [C_H (cached) | Bexp]: M (term nbM, idxM, SM) and
-! D_s (nbS, idxS, SS). Instead of the full AO matrix of v[f rho(D_s)]
-! its products with the explicit columns and the hole MOs are returned:
-!   MM(i,nu) = projection of v[f rho(M)] on the hole MOs (V(H, all) = MM C)
-!   MK(i,nu) = the same for v[k rho(D_s)^2]           (when want_k)
-!   VE(mu,j) = (V1 Bexp)(mu,j),  VH(mu,i) = (V1 C_H)(mu,i),  V1 = v[f rho(D_s)] (AO)
-! block-parallel over the cached AO blocks, sequential MKL per thread.
-!######################################################################
-  subroutine xc_g_potential_q(nexp, Bexp, maxnb, nbM, idxM, SM, nbS, idxS, SS, want_k, MM, MK, VE, VH)
-
-    integer(is), intent(in) :: nexp, maxnb, nbM, nbS, idxM(maxnb), idxS(maxnb)
-    real(dp), intent(in)    :: Bexp(nao_g,max(nexp,1)), SM(maxnb,maxnb), SS(maxnb,maxnb)
-    logical, intent(in)     :: want_k
-    real(dp), intent(out)   :: MM(nocca,nao_g), MK(nocca,nao_g), VE(nao_g,max(nexp,1)), VH(nao_g,nocca)
-
-    integer(is)           :: ib, nb, nbmax, nthr
-    integer(c_int)        :: prev
-    logical               :: par
-    real(dp)              :: t0
-    real(dp), allocatable :: psiE(:), psiB(:), Tq(:), rhoM(:), rhoS(:), wv(:), Bst(:), Ast(:), aowS(:), &
-                             aowE(:), aowH(:), MthM(:,:), MthK(:,:), VEth(:,:), VHth(:,:)
-
-    if (.not. g_ready) call mrsf_error('xc_g_potential_q: G kernel set not installed')
-    if (.not. ao_cached) call mrsf_error('xc_g_potential_q: the AO values must be cached (raise mem_budget)')
-    if (want_k .and. .not. g_have_kxc) call mrsf_error('xc_g_potential_q: third derivatives not installed')
-    t0 = wall_time()
-    nbmax = 0
-    do ib = 1, nblocks
-       nbmax = max(nbmax, gend(ib) - gbeg(ib) + 1)
-    enddo
-    nthr = 1
-    !$ nthr = omp_get_max_threads()
-    par = (nthr > 1) .and. (nblocks >= nthr)
-    MM = 0.0_dp; MK = 0.0_dp; VE = 0.0_dp; VH = 0.0_dp
-
-    !$omp parallel if(par) default(shared) private(ib, nb, prev, psiE, psiB, Tq, rhoM, rhoS, wv, Bst, Ast, &
-    !$omp aowS, aowE, aowH, MthM, MthK, VEth, VHth)
-#ifdef USE_MKL
-    if (par) prev = mkl_threads_local(1_c_int)
-#endif
-    allocate(psiE(nbmax*max(nexp,1)*ncomp), psiB(nbmax*maxnb*ncomp), Tq(nbmax*maxnb), rhoM(nbmax*ndc), &
-         rhoS(nbmax*ndc), wv(nbmax*ndc), Bst(2*nbmax*nao_g), Ast(nocca*2*nbmax), aowS(nbmax*nao_g), &
-         aowE(nbmax*max(nexp,1)), aowH(nbmax*nocca), MthM(nocca,nao_g), MthK(nocca,nao_g), &
-         VEth(nao_g,max(nexp,1)), VHth(nao_g,nocca))
-    MthM = 0.0_dp; MthK = 0.0_dp; VEth = 0.0_dp; VHth = 0.0_dp
-    !$omp do schedule(dynamic)
-    do ib = 1, nblocks
-       nb = gend(ib) - gbeg(ib) + 1
-       call gpot_q_block(nb, gbeg(ib), aoc(aoff(ib)+1), psiH(poff(ib)+1), nexp, Bexp, maxnb, nbM, idxM, SM, &
-            nbS, idxS, SS, want_k, psiE, psiB, Tq, rhoM, rhoS, wv, Bst, Ast, aowS, aowE, aowH, &
-            MthM, MthK, VEth, VHth)
-    enddo
-    !$omp end do
-    !$omp critical
-    MM = MM + MthM
-    MK = MK + MthK
-    VE = VE + VEth
-    VH = VH + VHth
-    !$omp end critical
-    deallocate(psiE, psiB, Tq, rhoM, rhoS, wv, Bst, Ast, aowS, aowE, aowH, MthM, MthK, VEth, VHth)
-#ifdef USE_MKL
-    if (par) prev = mkl_threads_local(0_c_int)
-#endif
-    !$omp end parallel
-    time_xcg = time_xcg + wall_time() - t0
-    nxcg_calls = nxcg_calls + 1
-
-  end subroutine xc_g_potential_q
-
-  subroutine gpot_q_block(nb, g0, ao, psiHb, nexp, Bexp, maxnb, nbM, idxM, SM, nbS, idxS, SS, want_k, &
-       psiE, psiB, Tq, rhoM, rhoS, wv, Bst, Ast, aowS, aowE, aowH, MthM, MthK, VEth, VHth)
-
-    integer(is), intent(in) :: nb, g0, nexp, maxnb, nbM, nbS, idxM(maxnb), idxS(maxnb)
-    real(dp), intent(in)    :: ao(nb,nao_g,ncomp), psiHb(nb,nocca,ncomp)
-    real(dp), intent(in)    :: Bexp(nao_g,max(nexp,1)), SM(maxnb,maxnb), SS(maxnb,maxnb)
-    logical, intent(in)     :: want_k
-    real(dp), intent(inout) :: psiE(nb,max(nexp,1),ncomp), psiB(nb,maxnb,ncomp), Tq(nb,maxnb)
-    real(dp), intent(inout) :: rhoM(nb,ndc), rhoS(nb,ndc), wv(nb,ndc)
-    real(dp), intent(inout) :: Bst(2*nb,nao_g), Ast(nocca,2*nb), aowS(nb,nao_g)
-    real(dp), intent(inout) :: aowE(nb,max(nexp,1)), aowH(nb,nocca)
-    real(dp), intent(inout) :: MthM(nocca,nao_g), MthK(nocca,nao_g), VEth(nao_g,max(nexp,1)), VHth(nao_g,nocca)
-
-    integer(is) :: c, g, mu, j
-
-    ! block-constant halves of the stacked operands of g_project
-    do g = 1, nb
-       Ast(1:nocca,g) = psiHb(g,1:nocca,1)
-    enddo
-    do mu = 1, nao_g
-       Bst(nb+1:2*nb,mu) = ao(1:nb,mu,1)
-    enddo
-    ! explicit basis columns on the block
-    if (nexp > 0) then
-       do c = 1, ncomp
-          call dgemm('N','N', nb, nexp, nao_g, 1.0_dp, ao(1,1,c), nb, Bexp, nao_g, 0.0_dp, psiE(1,1,c), nb)
-       enddo
-    endif
-    ! densities of M and D_s
-    call qf_density(nb, nbM, maxnb, nexp, idxM, SM, psiHb, psiE, psiB, Tq, rhoM)
-    call qf_density(nb, nbS, maxnb, nexp, idxS, SS, psiHb, psiE, psiB, Tq, rhoS)
-    ! v[f rho(M)] on the hole MOs
-    call g_wv_f(nb, g0, rhoM, wv)
-    call g_project(nb, ao, psiHb, wv, Bst, Ast, MthM)
-    ! v[k rho(D_s)^2] on the hole MOs
-    if (want_k) then
-       call g_wv_k(nb, g0, rhoS, wv)
-       call g_project(nb, ao, psiHb, wv, Bst, Ast, MthK)
-    endif
-    ! v[f rho(D_s)] times the explicit columns and the hole MOs:
-    ! (V1 B)(mu,j) = sum_g [aowS(g,mu) psi_j(g) + phi_mu(g) aowpsi_j(g)]
-    call g_wv_f(nb, g0, rhoS, wv)
-    do mu = 1, nao_g
-       aowS(1:nb,mu) = 0.5_dp*wv(1:nb,1)*ao(1:nb,mu,1)
-       do c = 2, ncomp
-          aowS(1:nb,mu) = aowS(1:nb,mu) + wv(1:nb,c)*ao(1:nb,mu,c)
-       enddo
-    enddo
-    do j = 1, nexp
-       aowE(1:nb,j) = 0.5_dp*wv(1:nb,1)*psiE(1:nb,j,1)
-       do c = 2, ncomp
-          aowE(1:nb,j) = aowE(1:nb,j) + wv(1:nb,c)*psiE(1:nb,j,c)
-       enddo
-    enddo
-    do j = 1, nocca
-       aowH(1:nb,j) = 0.5_dp*wv(1:nb,1)*psiHb(1:nb,j,1)
-       do c = 2, ncomp
-          aowH(1:nb,j) = aowH(1:nb,j) + wv(1:nb,c)*psiHb(1:nb,j,c)
-       enddo
-    enddo
-    if (nexp > 0) then
-       call dgemm('T','N', nao_g, nexp, nb, 1.0_dp, aowS, nb, psiE(1,1,1), nb, 1.0_dp, VEth, nao_g)
-       call dgemm('T','N', nao_g, nexp, nb, 1.0_dp, ao(1,1,1), nb, aowE, nb, 1.0_dp, VEth, nao_g)
-    endif
-    call dgemm('T','N', nao_g, nocca, nb, 1.0_dp, aowS, nb, psiHb(1,1,1), nb, 1.0_dp, VHth, nao_g)
-    call dgemm('T','N', nao_g, nocca, nb, 1.0_dp, ao(1,1,1), nb, aowH, nb, 1.0_dp, VHth, nao_g)
-
-  end subroutine gpot_q_block
-
-!######################################################################
-! xc_g_potential_q2: xc_g_potential_q plus the terms of the Pi parent:
-! the quadratic form T (nbT, idxT, ST) = T^cv gives
-!   MT(i,nu)  = projection of v[f rho(T)] on the hole MOs    (want_t)
-!   MK2(i,nu) = projection of v[k rho(T) rho(Dg)] on them   (want_t; Dg from xc_set_dgamma)
-!######################################################################
-  subroutine xc_g_potential_q2(nexp, Bexp, maxnb, nbM, idxM, SM, nbS, idxS, SS, nbT, idxT, ST, &
-       want_k, want_t, MM, MK, MT, MK2, VE, VH)
-
-    integer(is), intent(in) :: nexp, maxnb, nbM, nbS, nbT, idxM(maxnb), idxS(maxnb), idxT(maxnb)
-    real(dp), intent(in)    :: Bexp(nao_g,max(nexp,1)), SM(maxnb,maxnb), SS(maxnb,maxnb), ST(maxnb,maxnb)
-    logical, intent(in)     :: want_k, want_t
-    real(dp), intent(out)   :: MM(nocca,nao_g), MK(nocca,nao_g), MT(nocca,nao_g), MK2(nocca,nao_g)
-    real(dp), intent(out)   :: VE(nao_g,max(nexp,1)), VH(nao_g,nocca)
-
-    integer(is)           :: ib, nb, nbmax, nthr, idxDg(2)
-    integer(c_int)        :: prev
-    logical               :: par
-    real(dp)              :: t0, SDg(2,2)
-    real(dp), allocatable :: psiE(:), psiB(:), Tq(:), rhoM(:), rhoS(:), wv(:), Bst(:), Ast(:), aowS(:), &
-                             aowE(:), aowH(:), MthM(:,:), MthK(:,:), VEth(:,:), VHth(:,:), &
-                             rhoT(:), rhoDg(:), MthT(:,:), MthK2(:,:)
-
-    if (.not. g_ready) call mrsf_error('xc_g_potential_q2: G kernel set not installed')
-    if (.not. ao_cached) call mrsf_error('xc_g_potential_q2: the AO values must be cached (raise mem_budget)')
-    if (want_k .and. .not. g_have_kxc) call mrsf_error('xc_g_potential_q2: third derivatives not installed')
-    if (want_t .and. .not. g_have_kxc) call mrsf_error('xc_g_potential_q2: third derivatives not installed')
-    if (want_t .and. .not. dg_set) call mrsf_error('xc_g_potential_q2: Dgamma not set (xc_set_dgamma)')
-    if (want_t .and. maxnb < 2) call mrsf_error('xc_g_potential_q2: maxnb must be at least 2')
-    t0 = wall_time()
-    nbmax = 0
-    do ib = 1, nblocks
-       nbmax = max(nbmax, gend(ib) - gbeg(ib) + 1)
-    enddo
-    nthr = 1
-    !$ nthr = omp_get_max_threads()
-    par = (nthr > 1) .and. (nblocks >= nthr)
-    MM = 0.0_dp; MK = 0.0_dp; MT = 0.0_dp; MK2 = 0.0_dp; VE = 0.0_dp; VH = 0.0_dp
-    idxDg(1) = nocca - 1; idxDg(2) = nocca
-    SDg = dgam_g
-
-    !$omp parallel if(par) default(shared) private(ib, nb, prev, psiE, psiB, Tq, rhoM, rhoS, wv, Bst, Ast, &
-    !$omp aowS, aowE, aowH, MthM, MthK, VEth, VHth, rhoT, rhoDg, MthT, MthK2)
-#ifdef USE_MKL
-    if (par) prev = mkl_threads_local(1_c_int)
-#endif
-    allocate(psiE(nbmax*max(nexp,1)*ncomp), psiB(nbmax*maxnb*ncomp), Tq(nbmax*maxnb), rhoM(nbmax*ndc), &
-         rhoS(nbmax*ndc), wv(nbmax*ndc), Bst(2*nbmax*nao_g), Ast(nocca*2*nbmax), aowS(nbmax*nao_g), &
-         aowE(nbmax*max(nexp,1)), aowH(nbmax*nocca), MthM(nocca,nao_g), MthK(nocca,nao_g), &
-         VEth(nao_g,max(nexp,1)), VHth(nao_g,nocca), rhoT(nbmax*ndc), rhoDg(nbmax*ndc), &
-         MthT(nocca,nao_g), MthK2(nocca,nao_g))
-    MthM = 0.0_dp; MthK = 0.0_dp; VEth = 0.0_dp; VHth = 0.0_dp; MthT = 0.0_dp; MthK2 = 0.0_dp
-    !$omp do schedule(dynamic)
-    do ib = 1, nblocks
-       nb = gend(ib) - gbeg(ib) + 1
-       call gpot_q_block(nb, gbeg(ib), aoc(aoff(ib)+1), psiH(poff(ib)+1), nexp, Bexp, maxnb, nbM, idxM, SM, &
-            nbS, idxS, SS, want_k, psiE, psiB, Tq, rhoM, rhoS, wv, Bst, Ast, aowS, aowE, aowH, &
-            MthM, MthK, VEth, VHth)
-       if (want_t) call gpot_t_block(nb, gbeg(ib), aoc(aoff(ib)+1), psiH(poff(ib)+1), nexp, Bexp, maxnb, &
-            nbT, idxT, ST, idxDg, SDg, psiE, psiB, Tq, rhoT, rhoDg, wv, Bst, Ast, MthT, MthK2)
-    enddo
-    !$omp end do
-    !$omp critical
-    MM = MM + MthM
-    MK = MK + MthK
-    MT = MT + MthT
-    MK2 = MK2 + MthK2
-    VE = VE + VEth
-    VH = VH + VHth
-    !$omp end critical
-    deallocate(psiE, psiB, Tq, rhoM, rhoS, wv, Bst, Ast, aowS, aowE, aowH, MthM, MthK, VEth, VHth, &
-         rhoT, rhoDg, MthT, MthK2)
-#ifdef USE_MKL
-    if (par) prev = mkl_threads_local(0_c_int)
-#endif
-    !$omp end parallel
-    time_xcg = time_xcg + wall_time() - t0
-    nxcg_calls = nxcg_calls + 1
-
-  end subroutine xc_g_potential_q2
-
-  ! the T^cv terms of xc_g_potential_q2 on one block (psiE and the stacked
-  ! operands Bst/Ast have been prepared by gpot_q_block)
-  subroutine gpot_t_block(nb, g0, ao, psiHb, nexp, Bexp, maxnb, nbT, idxT, ST, idxDg, SDg, &
-       psiE, psiB, Tq, rhoT, rhoDg, wv, Bst, Ast, MthT, MthK2)
-
-    integer(is), intent(in) :: nb, g0, nexp, maxnb, nbT, idxT(maxnb), idxDg(2)
-    real(dp), intent(in)    :: ao(nb,nao_g,ncomp), psiHb(nb,nocca,ncomp)
-    real(dp), intent(in)    :: Bexp(nao_g,max(nexp,1)), ST(maxnb,maxnb), SDg(2,2)
-    real(dp), intent(inout) :: psiE(nb,max(nexp,1),ncomp), psiB(nb,maxnb,ncomp), Tq(nb,maxnb)
-    real(dp), intent(inout) :: rhoT(nb,ndc), rhoDg(nb,ndc), wv(nb,ndc)
-    real(dp), intent(inout) :: Bst(2*nb,nao_g), Ast(nocca,2*nb)
-    real(dp), intent(inout) :: MthT(nocca,nao_g), MthK2(nocca,nao_g)
-
-    call qf_density(nb, nbT, maxnb, nexp, idxT, ST, psiHb, psiE, psiB, Tq, rhoT)
-    call qf_density(nb, 2_is, 2_is, nexp, idxDg, SDg, psiHb, psiE, psiB, Tq, rhoDg)
-    ! v[f rho(T)] on the hole MOs
-    call g_wv_f(nb, g0, rhoT, wv)
-    call g_project(nb, ao, psiHb, wv, Bst, Ast, MthT)
-    ! v[k rho(T) rho(Dg)] on the hole MOs
-    call g_wv_k2(nb, g0, rhoT, rhoDg, wv)
-    call g_project(nb, ao, psiHb, wv, Bst, Ast, MthK2)
-
-  end subroutine gpot_t_block
 
   ! psi_B (values + gradients) of a quadratic-form term and its density
   ! rho = sum_ab psi_a S_ab psi_b (value and gradient components)

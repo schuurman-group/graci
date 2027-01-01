@@ -16,8 +16,8 @@ def farr(a):
 
 
 def grad_init(eri_file):
-    """load the hole-particle DF block (from the resident blocks of an
-    extended session, else a second pass over the integral file, written
+    """load the hole-particle DF block (from the resident blocks of the
+    session, else a second pass over the integral file, written
     on demand; nothing to do for integrals in symmetry blocks); returns the
     error code (0 = ok)"""
     if libs.lib_func('mrsf_int_blocked', (0,)) == 0:
@@ -87,14 +87,6 @@ def dq(occ, naux):
     out = fzeros(naux)
     libs.lib_func('mrsf_grad_dq', (farr(occ), out))
     return out
-
-
-def kg(nG, nmo):
-    """exchange matrix (MO basis) of the closed-shell density of the first
-    nG hole MOs, K_pq = sum_Q sum_{i<=nG} B^Q_pi B^Q_qi"""
-    K = fzeros(nmo, nmo)
-    libs.lib_func('mrsf_grad_kg', (int(nG), K))
-    return K
 
 
 def fam_outer(F, i0, i1, j0, j1, mats, vecs):

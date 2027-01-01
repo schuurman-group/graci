@@ -21,11 +21,11 @@ module mrsf_gradient
   use mrsf_global
   use mrsf_io
   use mrsf_space
-  use mrsf_sigma_mod, only: ensure_work, plane_apply
+  use mrsf_sigma_mod, only: ensure_work, plane_apply, exchange_contract
   use mrsf_etensor, only: etensor_kx, etensor_ready, etensor_nfc
   use mrsf_sblocks, only: sb_ready
   use mrsf_sexch, only: sx_add_kx
-  use mrsf_sgrad, only: sg_kg, sg_bso, sg_booq, sg_jq, sg_jblocks, sg_gfock, sg_state, sg_finish, sg_reffam, &
+  use mrsf_sgrad, only: sg_bso, sg_booq, sg_jq, sg_jblocks, sg_gfock, sg_state, sg_finish, sg_reffam, &
        sg_bvec, sg_bdot
 
   implicit none
@@ -84,7 +84,7 @@ contains
     enddo
 
     if (allocated(Bcv)) then
-       ! the hole-particle block from the resident blocks (extended sessions)
+       ! the hole-particle block from the resident blocks (C -> V sets)
        call bhp_from_blocks()
     else
        inquire(file=trim(fname), exist=exists)
@@ -175,43 +175,6 @@ contains
   end subroutine grad_free
 
 !######################################################################
-! grad_kg: exchange matrix of the closed-shell density of the first nG
-! hole MOs, K_pq = sum_Q sum_{i<=nG} B^Q_pi B^Q_qi (MO indices)
-!######################################################################
-  subroutine grad_kg(nG, K)
-
-    integer(is), intent(in) :: nG
-    real(dp), intent(out)   :: K(nmo,nmo)
-
-    real(dp), allocatable :: W(:,:)
-    integer(is)           :: Q, i, h, a, m
-
-    if (.not. grad_ready) call mrsf_error('grad_kg: gradient blocks not loaded')
-    if (nG < 1 .or. nG > nocca) call mrsf_error('grad_kg: bad number of occupied MOs')
-    if (sb_ready) then
-       call sg_kg(nG, K)
-       return
-    endif
-    allocate(W(nmo, naux*nG))
-    !$omp parallel do private(i, h, a, m)
-    do Q = 1, naux
-       do i = 1, nG
-          m = (Q-1)*nG + i
-          do h = 1, nocca
-             W(Hmap(h),m) = BooQ(i,h,Q)
-          enddo
-          do a = 1, nvirb
-             W(Pmap(a),m) = Bhp(i,a,Q)
-          enddo
-       enddo
-    enddo
-    !$omp end parallel do
-    call dgemm('N','T', nmo, nmo, naux*nG, 1.0_dp, W, nmo, W, nmo, 0.0_dp, K, nmo)
-    deallocate(W)
-
-  end subroutine grad_kg
-
-!######################################################################
 ! grad_bso: B^Q_{p,O_x} for all MOs p (for the pairing terms)
 !######################################################################
   subroutine grad_bso(Bso)
@@ -247,51 +210,13 @@ contains
     real(dp), intent(in)    :: Z(nvirb,nocca,nvec)
     real(dp), intent(inout) :: S(nvirb,nocca,nvec)
 
-    integer(is)           :: blk, Q0, Ql, Q, kk, k, v, ldT, c0, j0, w0
-    real(dp), allocatable :: dd(:)
-
     if (sb_ready) then
        call sx_add_kx(nvec, scale, Z, S)
-       return
-    endif
-    if (use_etensor .and. etensor_ready .and. etensor_nfc == 0) then
+    else if (use_etensor .and. etensor_ready .and. etensor_nfc == 0) then
        call etensor_kx(nvec, scale, Z, S)
-       return
+    else
+       call exchange_contract(nvec, scale, Z, S)
     endif
-    call ensure_work(nvec)
-    allocate(dd(nvirb))
-    ldT = nvirb * nQ
-    do blk = 1, nblk
-       Q0 = (blk-1)*nQ
-       if (vv_full) then
-          do Ql = 1, nQ
-             Q = Q0 + Ql
-             if (Q > naux) exit
-             call dgemm('N','N', nvirb, nocca*nvec, nvirb, 1.0_dp, Bvv(1,1,Q), nvirb, &
-                  Z, nvirb, 0.0_dp, Twork(1,Ql,1,1), ldT)
-          enddo
-       else
-          do kk = 1, npblk
-             k = (blk-1)*npblk + kk
-             if (k > nplane) exit
-             Q  = 2*k - 1
-             Ql = 2*kk - 1
-             call plane_apply(nocca*nvec, Bvv(1,1,k), Z, Q, Ql, ldT, dd)
-          enddo
-       endif
-       ! step 1 wrote the nocca*nvec columns contiguously (flat column index
-       ! over the last two dimensions of Twork, whose third extent is ncol,
-       ! not nocca, in an extended-method session): vector v starts at the
-       ! flat column nocca*(v-1)+1
-       do v = 1, nvec
-          c0 = nocca*(v-1)
-          j0 = mod(c0, ncol) + 1
-          w0 = c0/ncol + 1
-          call dgemm('N','N', nvirb, nocca, nQ*nocca, scale, Twork(1,1,j0,w0), nvirb, &
-               Boo(1,1,1,blk), nQ*nocca, 1.0_dp, S(1,1,v), nvirb)
-       enddo
-    enddo
-    deallocate(dd)
 
   end subroutine kx_pp_hh
 

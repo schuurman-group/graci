@@ -114,12 +114,6 @@ contains
     call grad_reffam(cx1, dq1, occH1, Ghh1, g1)
   end subroutine mrsf_grad_reffam_c
 
-  subroutine mrsf_grad_kg_c(nG1, K1) bind(c, name='mrsf_grad_kg')
-    integer(is), intent(in) :: nG1
-    real(dp), intent(out)   :: K1(nmo,nmo)
-    call grad_kg(nG1, K1)
-  end subroutine mrsf_grad_kg_c
-
   ! families in the symmetry-adapted auxiliary basis -> B = A L^-1 (sg_rotate)
   subroutine mrsf_metric_rotate_c(n, nq, nso, LG, idx, cf, A, B) bind(c, name='mrsf_metric_rotate')
     integer(is), intent(in) :: n, nq, nso(8), idx(nq,8)

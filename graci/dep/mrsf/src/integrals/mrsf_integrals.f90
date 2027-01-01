@@ -8,7 +8,7 @@
 !   Dall(naux,nmo): diagonals B^Q_pp
 !   Boo(nQ,nocca,nocca,nblk): hole-hole block, Q-blocked
 !   Bco(naux,nC,2), Bvo(naux,nV,2): SOMO slices
-!   Bcv(nvirb,nC,naux): particle-core block (extended method only)
+!   Bcv(nvirb,nC,naux): particle-core block (C -> V sets only)
 ! plus the pairing-strength blocks G, M, N and the diagonal.
 !
 ! With a point group and the native SCF the integrals come in symmetry
@@ -174,10 +174,9 @@ contains
     if (ints_loaded .and. ints_match(fname, prec, vvstore, stamp)) then
        if (verbose) write(6,'(/,2x,a)') 'MRSF integrals already loaded: reusing them'
        call build_diag0()
-       if (extended .and. .not. allocated(Bcv)) call load_bcv_pass(fname)
+       if (nset > 0 .and. .not. allocated(Bcv)) call load_bcv_pass(fname)
        if (use_etensor) then
-          if (.not. etensor_ready .or. etensor_nfc /= nfc .or. &
-               (extended .and. .not. allocated(Eo))) call etensor_build()
+          if (.not. etensor_ready .or. etensor_nfc /= nfc) call etensor_build()
        else if (etensor_ready) then
           call etensor_free()
        endif
@@ -280,8 +279,8 @@ contains
 
     store_sp = (trim(prec) == 'single')
     vv_full  = (trim(vvstore) == 'full')
-    if (extended .and. store_sp) &
-         call mrsf_error('the extended method requires double-precision integrals')
+    if (nset > 0 .and. store_sp) &
+         call mrsf_error('the C -> V sets require double-precision integrals')
 
     naux = naux_in
     if (n_ij /= nmo*(nmo+1)/2) &
@@ -332,7 +331,7 @@ contains
     allocate(Dall(naux,nmo), source=0.0_dp)
     allocate(Bco(naux,max(nC,1_is),2), source=0.0_dp)
     allocate(Bvo(naux,max(nV,1_is),2), source=0.0_dp)
-    if (extended) allocate(Bcv(nvirb,max(nC,1_is),naux), source=0.0_dp)
+    if (nset > 0) allocate(Bcv(nvirb,max(nC,1_is),naux), source=0.0_dp)
 
     if (verbose) then
        gb = real(nvirb,dp)**2 * real(merge(naux, nplane, vv_full),dp) &
@@ -341,7 +340,7 @@ contains
        write(6,'(2x,a,i0,a,i0,a,i0)') 'naux = ', naux, ', nplane = ', nplane, &
             ', Q-block size = ', nQ
        write(6,'(2x,a,f8.3,a)') 'vir-vir planes: ', gb, ' GB'
-       if (extended) write(6,'(2x,a,f8.3,a)') 'particle-core block (extended): ', &
+       if (nset > 0) write(6,'(2x,a,f8.3,a)') 'particle-core block: ', &
             8.0_dp*real(nvirb,dp)*real(nC,dp)*real(naux,dp)/1.0e9_dp, ' GB'
     endif
 
@@ -393,7 +392,7 @@ contains
     if (.not. allocated(loaded_occ)) return
     if (maxval(abs(occ - loaded_occ)) > 1.0e-6_dp) return
     ! the T buffer / Q-blocking was sized for the loaded column count
-    if (extended .and. nQ < naux .and. ncol > nocca) then
+    if (nset > 0 .and. nQ < naux) then
        if (8.0_dp*real(nvirb,dp)*real(nQ,dp)*real(ncol,dp)*16.0_dp > 1.5_dp*mem_budget) return
     endif
     same = .true.
@@ -488,8 +487,8 @@ contains
        ! virtual-SOMO
        if (x > 0 .and. Pinv(q) > 2) Bvo(:,Pinv(q)-2,x) = buf(:,jc)
        if (y > 0 .and. Pinv(p) > 2) Bvo(:,Pinv(p)-2,y) = buf(:,jc)
-       ! particle-core (extended)
-       if (extended) then
+       ! particle-core
+       if (nset > 0) then
           a = Pinv(p)
           if (a > 0 .and. j > 0 .and. j <= nC) Bcv(a,j,:) = buf(:,jc)
           b = Pinv(q)
@@ -503,7 +502,7 @@ contains
 !######################################################################
 ! load_bcv_pass: second streaming pass over the file collecting only
 ! the particle-core block (integrals already resident from a
-! non-extended section)
+! section without C -> V sets)
 !######################################################################
   subroutine load_bcv_pass(fname)
 
@@ -518,7 +517,7 @@ contains
 
     t0 = wall_time()
     if (.not. ints_loaded) call mrsf_error('load_bcv_pass: integrals not loaded')
-    if (store_sp) call mrsf_error('the extended method requires double-precision integrals')
+    if (store_sp) call mrsf_error('the C -> V sets require double-precision integrals')
     inquire(file=trim(fname), exist=exists)
     if (.not. exists) call mrsf_error('integral file not found: '//trim(fname))
 

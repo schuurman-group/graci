@@ -158,8 +158,7 @@ def _follow(ci, mf, res):
 
 def ensure_stable(ci, mo_ints):
     """
-    check the internal stability of the reference of ci (library session
-    without the extended space) and, if it is unstable, re-optimise the
+    check the internal stability of the reference of ci and, if it is unstable, re-optimise the
     shared Scf object along the unstable direction, transform the
     integrals again and repeat (at most MAX_ROUNDS checks). Returns True
     if the final reference is stable.
@@ -179,7 +178,6 @@ def ensure_stable(ci, mo_ints):
     for rnd in range(1, MAX_ROUNDS + 1):
         fock_mo = np.array([ci.mos.T @ scf.fock_ao[0] @ ci.mos,
                             ci.mos.T @ scf.fock_ao[1] @ ci.mos])
-        mrsf_init.set_extended(False)
         mrsf_init.set_frozen_core(0)
         mrsf_init.init(ci, fock_mo)
         mrsf_init.set_exchange(getattr(ci, 'exchange', 'auto'))

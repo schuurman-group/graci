@@ -9,10 +9,7 @@
 ! vector, sigma(a,i) -= c sum_{j,b} (ij|ab) X(b,j), becomes one dsymm
 ! per (pair, column block) on the vectors in their (nvirb,ncol,nvec)
 ! layout: 2 nocca_act nvirb^2 ncol flops per vector instead of
-! 2 naux nvirb^2 ncol for the DF sweep, and no T buffer. The CV columns
-! of the extended method and the exchange-type coupling by-products
-! (Scv, the O2V and CO1 block terms of mrsf_extended) come from the
-! same planes.
+! 2 naux nvirb^2 ncol for the DF sweep, and no T buffer.
 !**********************************************************************
 module mrsf_etensor
 
@@ -29,7 +26,6 @@ module mrsf_etensor
   integer(is), allocatable :: pair_of(:,:)           ! (nocca,nocca) pair index of two active holes (0: none)
   real(dp), allocatable    :: Eplane(:,:,:)          ! (nvirb,nvirb,nplane_e)
   real(dp), allocatable    :: Ediag(:,:)             ! (nvirb,npair_e)
-  real(dp), allocatable    :: Eo(:,:,:,:)            ! (nV,nC,nC,2) E_{jp}(2+q,x) = (jp|V_q O_x)
   real(dp)                 :: etensor_gb = 0.0_dp
   real(dp)                 :: time_ebuild = 0.0_dp, time_etens = 0.0_dp, flop_etens = 0.0_dp
   integer(is)              :: netens_vecs = 0
@@ -47,7 +43,6 @@ contains
     n  = nocca_act
     np = n*(n+1)/2
     bytes = 8.0_dp * (real((np+1)/2,dp) * real(nvirb,dp)**2 + real(nvirb,dp)*real(np,dp))
-    if (extended) bytes = bytes + 8.0_dp*real(max(nV,1_is),dp)*real(max(nC,1_is),dp)**2
 
   end function etensor_bytes
 
@@ -60,7 +55,6 @@ contains
     if (allocated(pair_of)) deallocate(pair_of)
     if (allocated(Eplane)) deallocate(Eplane)
     if (allocated(Ediag)) deallocate(Ediag)
-    if (allocated(Eo)) deallocate(Eo)
     etensor_ready = .false.
     etensor_nfc   = -1
     npair_e  = 0
@@ -78,8 +72,8 @@ contains
   subroutine etensor_build()
 
     integer(is), parameter :: nqs_max = 64
-    integer(is)            :: n, ii, jj, p, pp, k, a, b, q, j, npab, npb, nb, pb0, pb1
-    integer(is)            :: blk, Q0, nQl, qs0, nqs, Ql, pr
+    integer(is)            :: n, ii, jj, p, pp, k, a, b, npab, npb, nb, pb0, pb1
+    integer(is)            :: blk, Q0, nQl, qs0, nqs, Ql
     integer(is), allocatable :: off(:)
     real(dp), allocatable  :: Etmp(:,:), Apk(:,:), Bho(:,:)
     real(dp)               :: t0
@@ -168,29 +162,6 @@ contains
     enddo
     deallocate(Etmp, Apk, Bho, off)
 
-    ! (jp|V_q O_x) for the CO block terms of the extended method
-    if (extended) then
-       allocate(Eo(max(nV,1_is),max(nC,1_is),max(nC,1_is),2), source=0.0_dp)
-       do p = 1, nC
-          do j = 1, nC
-             pr = pair_of(j,p)
-             if (pr == 0) cycle
-             k = (pr+1)/2
-             if (mod(pr,2_is) == 1) then
-                do q = 1, nV
-                   Eo(q,j,p,1) = Eplane(2+q,1,k)
-                   Eo(q,j,p,2) = Eplane(2+q,2,k)
-                enddo
-             else
-                do q = 1, nV
-                   Eo(q,j,p,1) = Eplane(1,2+q,k)
-                   Eo(q,j,p,2) = Eplane(2,2+q,k)
-                enddo
-             endif
-          enddo
-       enddo
-    endif
-
     etensor_ready = .true.
     etensor_nfc   = nfc
     etensor_gb    = etensor_bytes()/1.0e9_dp
@@ -256,65 +227,33 @@ contains
   end subroutine expand_block
 
 !######################################################################
-! etensor_contract: exchange term of the sigma vectors from the tensor
-!   S(:,i,v) -= c sum_j E_ij Xt(:,j,v)                (MRSF columns)
-! and, for the extended method (Scv, X present):
-!   Scv(:,i,v) += sum_{j in C} E_ij Y_j(:,v)          (unscaled)
-!   S(:,nocca+j,v) += cKov(y,x) E_{j,O_x} Xt(:,hO_y,v)  (OV block terms)
-!   S(3:,nocca+j,v) += cKco(s,x) sum_p (jp|V O_x) X(s,p,v)  (CO block terms)
-! with the coefficients (already scaled by c_cp) of mrsf_extended.
-! Xt: expanded vectors; X: compressed vectors (CO slot rows of the CO terms)
+! etensor_contract: S(:,i,v) += scale sum_j E_ij Xt(:,j,v) over the
+! active holes (exchange term of the sigma vectors: scale = -c)
 !######################################################################
-  subroutine etensor_contract(nvec, Xt, S, cKov, cKco, X, Scv)
+  subroutine etensor_contract(nvec, scale, Xt, S)
 
-    integer(is), intent(in)           :: nvec
-    real(dp), intent(in)              :: Xt(nvirb,ncol,nvec)
-    real(dp), intent(inout)           :: S(nvirb,ncol,nvec)
-    real(dp), intent(in)              :: cKov(2,2), cKco(2,2)
-    real(dp), intent(in), optional    :: X(nvirb,ncol,nvec)
-    real(dp), intent(inout), optional :: Scv(nvirb,nocca,nvec)
+    integer(is), intent(in) :: nvec
+    real(dp), intent(in)    :: scale
+    real(dp), intent(in)    :: Xt(nvirb,nocca,nvec)
+    real(dp), intent(inout) :: S(nvirb,nocca,nvec)
 
-    integer(is)           :: k, p1, p2, j, v, p, ldv, ir, ix
-    real(dp), allocatable :: dd(:), xs(:,:)
+    integer(is)           :: k, p1, p2
+    real(dp), allocatable :: dd(:)
     real(dp)              :: t0
 
     if (.not. etensor_ready) call mrsf_error('etensor_contract: tensor not built')
     t0 = wall_time()
     allocate(dd(nvirb))
-    ldv = nvirb*ncol
 
     do k = 1, nplane_e
        p1 = 2*k - 1
-       call pair_apply(nvec, Eplane(1,1,k), 'L', p1, .false., dd, Xt, S, cKov, Scv)
+       call pair_apply(nvec, scale, Eplane(1,1,k), 'L', p1, .false., dd, Xt, S)
        p2 = 2*k
        if (p2 <= npair_e) then
           dd = Ediag(:,p2) - Ediag(:,p1)
-          call pair_apply(nvec, Eplane(1,1,k), 'U', p2, .true., dd, Xt, S, cKov, Scv)
+          call pair_apply(nvec, scale, Eplane(1,1,k), 'U', p2, .true., dd, Xt, S)
        endif
     enddo
-
-    ! CO block terms
-    if (present(Scv) .and. present(X) .and. nC > 0 .and. nV > 0) then
-       allocate(xs(nC,nvec))
-       do ir = 1, 2
-          if (all(cKco(ir,:) == 0.0_dp)) cycle
-          do v = 1, nvec
-             do p = 1, nC
-                xs(p,v) = X(ir,p,v)
-             enddo
-          enddo
-          do ix = 1, 2
-             if (cKco(ir,ix) == 0.0_dp) cycle
-             do j = 1, nC
-                if (frozen_hole(j)) cycle
-                call dgemm('N','N', nV, nvec, nC, cKco(ir,ix), Eo(1,j,1,ix), nV*nC, xs, nC, &
-                     1.0_dp, S(3,nocca+j,1), ldv)
-             enddo
-             flop_etens = flop_etens + 2.0_dp*real(nV,dp)*real(nC,dp)*real(nC_act,dp)*real(nvec,dp)
-          enddo
-       enddo
-       deallocate(xs)
-    endif
 
     deallocate(dd)
     time_etens  = time_etens + wall_time() - t0
@@ -323,65 +262,30 @@ contains
   end subroutine etensor_contract
 
 !######################################################################
-! pair_apply: all products of one pair (i,j) stored in plane (uplo)
+! pair_apply: S(:,i) += scale E_ij X(:,j), S(:,j) += scale E_ij X(:,i)
+! for the pair p = (i,j) stored in plane (uplo)
 !######################################################################
-  subroutine pair_apply(nvec, plane, uplo, p, upper, dd, Xt, S, cKov, Scv)
+  subroutine pair_apply(nvec, scale, plane, uplo, p, upper, dd, X, S)
 
-    integer(is), intent(in)           :: nvec, p
-    real(dp), intent(in)              :: plane(nvirb,nvirb)
-    character(len=1), intent(in)      :: uplo
-    logical, intent(in)               :: upper
-    real(dp), intent(in)              :: dd(nvirb)
-    real(dp), intent(in)              :: Xt(nvirb,ncol,nvec)
-    real(dp), intent(inout)           :: S(nvirb,ncol,nvec)
-    real(dp), intent(in)              :: cKov(2,2)
-    real(dp), intent(inout), optional :: Scv(nvirb,nocca,nvec)
+    integer(is), intent(in)      :: nvec, p
+    real(dp), intent(in)         :: scale, plane(nvirb,nvirb)
+    character(len=1), intent(in) :: uplo
+    logical, intent(in)          :: upper
+    real(dp), intent(in)         :: dd(nvirb)
+    real(dp), intent(in)         :: X(nvirb,nocca,nvec)
+    real(dp), intent(inout)      :: S(nvirb,nocca,nvec)
+    integer(is)                  :: i, j, ld
 
-    integer(is) :: i, j, ldv, ldc, nprod, x, y
-
-    i   = pair_i(p)
-    j   = pair_j(p)
-    ldv = nvirb*ncol
-    ldc = nvirb*nocca
-    nprod = 0
-
-    ! MRSF columns
-    call dsymm('L', uplo, nvirb, nvec, -chf, plane, nvirb, Xt(1,j,1), ldv, 1.0_dp, S(1,i,1), ldv)
-    if (upper) call diag_update(nvec, -chf, dd, Xt(1,j,1), ldv, S(1,i,1), ldv)
-    nprod = nprod + 1
-    if (i /= j) then
-       call dsymm('L', uplo, nvirb, nvec, -chf, plane, nvirb, Xt(1,i,1), ldv, 1.0_dp, S(1,j,1), ldv)
-       if (upper) call diag_update(nvec, -chf, dd, Xt(1,i,1), ldv, S(1,j,1), ldv)
-       nprod = nprod + 1
-    endif
-
-    if (present(Scv)) then
-       ! CV columns: Scv(:,i) += E_ij Y_j (j in C), Scv(:,j) += E_ij Y_i (i in C)
-       if (j <= nC) then
-          call dsymm('L', uplo, nvirb, nvec, 1.0_dp, plane, nvirb, Xt(1,nocca+j,1), ldv, &
-               1.0_dp, Scv(1,i,1), ldc)
-          if (upper) call diag_update(nvec, 1.0_dp, dd, Xt(1,nocca+j,1), ldv, Scv(1,i,1), ldc)
-          nprod = nprod + 1
-       endif
-       if (i /= j .and. i <= nC) then
-          call dsymm('L', uplo, nvirb, nvec, 1.0_dp, plane, nvirb, Xt(1,nocca+i,1), ldv, &
-               1.0_dp, Scv(1,j,1), ldc)
-          if (upper) call diag_update(nvec, 1.0_dp, dd, Xt(1,nocca+i,1), ldv, Scv(1,j,1), ldc)
-          nprod = nprod + 1
-       endif
-       ! OV block terms: pair (c, O_x), c in C, applied to the hole column hO_y
-       if (i <= nC .and. j > nC) then
-          x = j - nC
-          do y = 1, 2
-             if (cKov(y,x) == 0.0_dp) cycle
-             call dsymm('L', uplo, nvirb, nvec, cKov(y,x), plane, nvirb, Xt(1,nC+y,1), ldv, &
-                  1.0_dp, S(1,nocca+i,1), ldv)
-             if (upper) call diag_update(nvec, cKov(y,x), dd, Xt(1,nC+y,1), ldv, S(1,nocca+i,1), ldv)
-             nprod = nprod + 1
-          enddo
-       endif
-    endif
-    flop_etens = flop_etens + 2.0_dp*real(nprod,dp)*real(nvirb,dp)**2*real(nvec,dp)
+    i  = pair_i(p)
+    j  = pair_j(p)
+    ld = nvirb*nocca
+    call dsymm('L', uplo, nvirb, nvec, scale, plane, nvirb, X(1,j,1), ld, 1.0_dp, S(1,i,1), ld)
+    if (upper) call diag_update(nvec, scale, dd, X(1,j,1), ld, S(1,i,1), ld)
+    flop_etens = flop_etens + 2.0_dp*real(nvirb,dp)**2*real(nvec,dp)
+    if (i == j) return
+    call dsymm('L', uplo, nvirb, nvec, scale, plane, nvirb, X(1,i,1), ld, 1.0_dp, S(1,j,1), ld)
+    if (upper) call diag_update(nvec, scale, dd, X(1,i,1), ld, S(1,j,1), ld)
+    flop_etens = flop_etens + 2.0_dp*real(nvirb,dp)**2*real(nvec,dp)
 
   end subroutine pair_apply
 
@@ -414,37 +318,9 @@ contains
     real(dp), intent(in)    :: Z(nvirb,nocca,nvec)
     real(dp), intent(inout) :: S(nvirb,nocca,nvec)
 
-    integer(is)           :: k, p, pp, i, j, ld
-    real(dp), allocatable :: dd(:)
-    real(dp)              :: t0
-
     if (.not. etensor_ready) call mrsf_error('etensor_kx: tensor not built')
     if (etensor_nfc /= 0) call mrsf_error('etensor_kx: the tensor must cover the full hole set')
-    t0 = wall_time()
-    allocate(dd(nvirb))
-    ld = nvirb*nocca
-    do k = 1, nplane_e
-       do pp = 1, 2
-          p = 2*k - 2 + pp
-          if (p > npair_e) exit
-          i = pair_i(p)
-          j = pair_j(p)
-          if (pp == 2) dd = Ediag(:,p) - Ediag(:,p-1)
-          call dsymm('L', merge('L','U',pp == 1), nvirb, nvec, scale, Eplane(1,1,k), nvirb, &
-               Z(1,j,1), ld, 1.0_dp, S(1,i,1), ld)
-          if (pp == 2) call diag_update(nvec, scale, dd, Z(1,j,1), ld, S(1,i,1), ld)
-          if (i /= j) then
-             call dsymm('L', merge('L','U',pp == 1), nvirb, nvec, scale, Eplane(1,1,k), nvirb, &
-                  Z(1,i,1), ld, 1.0_dp, S(1,j,1), ld)
-             if (pp == 2) call diag_update(nvec, scale, dd, Z(1,i,1), ld, S(1,j,1), ld)
-             flop_etens = flop_etens + 2.0_dp*real(nvirb,dp)**2*real(nvec,dp)
-          endif
-          flop_etens = flop_etens + 2.0_dp*real(nvirb,dp)**2*real(nvec,dp)
-       enddo
-    enddo
-    deallocate(dd)
-    time_etens  = time_etens + wall_time() - t0
-    netens_vecs = netens_vecs + nvec
+    call etensor_contract(nvec, scale, Z, S)
 
   end subroutine etensor_kx
 

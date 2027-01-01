@@ -62,11 +62,11 @@ contains
 
 !######################################################################
 ! setup_space: fills the module-level orbital maps and slot irreps;
-! with the extended method the vector has ncol = nocca + nC columns
+! the vector has ncol = nocca + nset*nC columns
 !######################################################################
   subroutine setup_space()
 
-    integer(is) :: a, i, p, k, kmin, ref_irrep
+    integer(is) :: a, i, j, m, p, k, kmin, ref_irrep
     real(dp)    :: emin
 
     if (allocated(Hmap)) deallocate(Hmap)
@@ -75,13 +75,7 @@ contains
     nocca = nC + 2
     nvirb = nV + 2
     xdim  = nocca * nvirb
-    if (extended) then
-       ncol = nocca + nC
-       ncv  = nvirb * nC
-    else
-       ncol = nocca
-       ncv  = 0
-    endif
+    ncol  = nocca + nset*nC
     xdim_tot = nvirb * ncol
 
     if (allocated(Hinv)) deallocate(Hinv)
@@ -96,8 +90,8 @@ contains
     enddo
 
     ! frozen core: the nfc lowest doubly occupied MOs (by orbital energy)
-    ! are excluded from the hole set of the response; their slots (MRSF
-    ! holes and, in the extended method, the CV columns) are masked
+    ! are excluded from the hole set of the response; their slots (in
+    ! every column set) are masked
     if (allocated(frozen_hole)) deallocate(frozen_hole)
     if (allocated(hact)) deallocate(hact)
     if (allocated(cact)) deallocate(cact)
@@ -133,9 +127,7 @@ contains
     ! open-shell triplet reference, Gamma(O1) x Gamma(O2), times
     ! Gamma(i) x Gamma(a) (abelian groups: products are XORs of the
     ! PySCF irrep ids). The reference factor is what distinguishes
-    ! this from the closed-shell-reference rule used in bitci. The CV
-    ! columns of the extended method are excitations of the closed-shell
-    ! configuration G (totally symmetric): irrep = Gamma(i) x Gamma(a).
+    ! this from the closed-shell-reference rule used in bitci.
     ref_irrep = ieor(mosym(iO1), mosym(iO2))
     if (allocated(slot_irrep)) deallocate(slot_irrep)
     allocate(slot_irrep(xdim_tot))
@@ -145,9 +137,10 @@ contains
                ieor(ref_irrep, ieor(mosym(Pmap(a)), mosym(Hmap(i))))
        enddo
     enddo
-    do i = nocca+1, ncol
+    do j = nocca+1, ncol
+       call col_set(j, m, i)
        do a = 1, nvirb
-          slot_irrep(a + nvirb*(i-1)) = ieor(mosym(Pmap(a)), mosym(Hmap(i-nocca)))
+          slot_irrep(a + nvirb*(j-1)) = ieor(mosym(Pmap(a)), mosym(Hmap(i)))
        enddo
     enddo
     nirrep = 1
@@ -159,18 +152,20 @@ contains
 
 !######################################################################
 ! slot_masked: .true. if the packed slot (a,i) is redundant for the
-! given target multiplicity (local indices; i > nocca: CV columns, whose
-! SOMO rows are always masked)
+! given target multiplicity (local indices; i > nocca: C -> V sets,
+! whose SOMO rows are always masked)
 !######################################################################
   pure function slot_masked(mult, a, i) result(masked)
 
     integer(is), intent(in) :: mult, a, i
     logical                 :: masked
+    integer(is)             :: m, ic
 
     masked = .false.
     if (i > nocca) then
+       call col_set(i, m, ic)
        if (a <= 2) masked = .true.
-       if (frozen_hole(i-nocca)) masked = .true.
+       if (frozen_hole(ic)) masked = .true.
        return
     endif
     if (i <= nC) then
@@ -201,7 +196,7 @@ contains
 
 !######################################################################
 ! expand: compressed amplitudes X(nvirb,ncol,nvec) -> expanded Xt = U x
-! (the CV columns are copied unchanged)
+! (the C -> V sets are copied unchanged)
 !######################################################################
   subroutine expand(mult, nvec, X, Xt)
 
@@ -268,7 +263,7 @@ contains
 
     integer(is), intent(in) :: mult, irrep, nvec
     real(dp), intent(inout) :: S(nvirb,ncol,nvec)
-    integer(is)             :: i, a, v, hO1, hO2
+    integer(is)             :: i, a, v, m, hO1, hO2
 
     hO1 = nC + 1
     hO2 = nC + 2
@@ -285,7 +280,9 @@ contains
        do i = 1, nC
           if (frozen_hole(i)) then
              S(:,i,:) = 0.0_dp
-             if (ncol > nocca) S(:,nocca+i,:) = 0.0_dp
+             do m = 1, nset
+                S(:,nocca+(m-1)*nC+i,:) = 0.0_dp
+             enddo
           endif
        enddo
     endif

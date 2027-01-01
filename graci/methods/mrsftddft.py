@@ -5,7 +5,6 @@ derivative couplings from an ROKS/ROHF triplet reference
 """
 import copy as copy
 import sys as sys
-import os
 import numpy as np
 import graci.utils.timing as timing
 import graci.methods.cimethod as cimethod
@@ -16,34 +15,6 @@ import graci.interfaces.mrsf.mrsf_diag as mrsf_diag
 import graci.interfaces.mrsf.mrsf_density as mrsf_density
 import graci.interfaces.mrsf.mrsf_overlap as mrsf_overlap
 import graci.interfaces.mrsf.mrsf_stability as mrsf_stability
-
-def closed_shell_fock_pyscf(scf, mf, C, gidx):
-    """closed-shell KS (or HF) matrix of the configuration G = |C O1^2|
-    (orbitals gidx doubly occupied) evaluated with the triplet orbitals C
-    (eq. 17 of Oh et al.): returns (F_AO, F_MO). The same functional,
-    grid and density fitting as the SCF object of the reference."""
-    from pyscf import scf as pyscf_scf, dft as pyscf_dft
-    D_G = 2.0 * C[:, gidx] @ C[:, gidx].T
-    xc = str(scf.xc).lower()
-    pymol = mf.mol
-    if xc == 'hf':
-        ks = pyscf_scf.ROHF(pymol)
-    else:
-        ks = pyscf_dft.ROKS(pymol)
-        ks.xc = mf.xc
-        ks.grids = mf.grids
-    if scf.mol.use_df:
-        ks = ks.density_fit(auxbasis=scf.mol.ri_basis)
-    # an ROHF/ROKS object with a total density gives the closed-shell
-    # Fock matrix of that density (alpha and beta Fock matrices equal)
-    f = ks.get_fock(dm=D_G)
-    fa = getattr(f, 'focka', None)
-    f_ao = np.asarray(f) if fa is None else np.asarray(fa)
-    return f_ao, C.T @ f_ao @ C
-
-
-closed_shell_fock = closed_shell_fock_pyscf        # reference build (PySCF); the session builds it in the library
-
 
 class Mrsftddft(cimethod.Cimethod):
     """Class constructor for MRSF-TDDFT objects"""
@@ -83,26 +54,6 @@ class Mrsftddft(cimethod.Cimethod):
         self.mo_cutoff      = 1.e6
         # keep the integrals loaded in the library after the run
         self.keep_ints      = True
-        # extended MRSF-TDDFT (EMRSF-TDDFT): add the core-to-virtual
-        # configurations of the closed-shell configuration G = |C O1^2|
-        self.extended       = False
-        # EMRSF coupling scale c_cp (None: the fraction of HF exchange)
-        self.ccp            = None
-        # EMRSF F' correction: 'covariant' (default: full VV and CC blocks
-        # of (1 - c_H)(J[D_O2] - J[D_O1]), invariant under core-core and
-        # virtual-virtual rotations) or 'diagonal' (the published form,
-        # energies only)
-        self.fprime         = 'covariant'
-        # parent configuration of the CV excitations: 'published' = the
-        # closed-shell configuration G = |C O1^2| (Oh et al.; the energies
-        # depend on the choice of the two SOMOs), 'pi' = EMRSF-Pi, the
-        # invariant lowest pair state of the MRSF pair block (energies
-        # invariant under O1-O2 rotations); 'kernel' = XC kernel at the
-        # ensemble density and unscaled Coulomb term in the CV block (the
-        # published structure), 'kappa' = kernel-free with the Coulomb term
-        # scaled by kappa_coov
-        self.ext_space      = 'published'
-        self.ext_model      = 'kernel'
         # internal stability check of the ROKS triplet reference (an
         # unstable reference is re-optimised along the unstable direction)
         self.stability      = False
@@ -113,12 +64,6 @@ class Mrsftddft(cimethod.Cimethod):
         # exchange term of the sigma vectors: 'auto' (explicit (ij|ab)
         # tensor when it fits mem_budget, else the DF sweep), 'tensor', 'df'
         self.exchange       = 'auto'
-        # Davidson correction equations: 'inner' = Jacobi-Davidson
-        # corrections solved with the kernel-free operator (active for
-        # singlets with the CV kernel), 'diag' = diagonal preconditioner
-        self.precond        = 'inner'
-        # MINRES steps per inner correction equation
-        self.inner_iter     = 6
         # analytic nuclear gradients: adiabatic state indices (1-based in
         # the input; None = no gradients, or the states of nac_pairs)
         self.grad_states    = None
@@ -155,23 +100,13 @@ class Mrsftddft(cimethod.Cimethod):
         self.chf_eff        = None
         # effective spin-pair couplings
         self.spc_eff        = None
-        # effective EMRSF coupling scale and kernel flag
-        self.ccp_eff        = None
-        self.use_kernel     = False
-        # dimensions of the response space: the amplitude vector is the
-        # (nvirb, ncol) matrix [x | y], ncol = nocca (+ nC when extended),
-        # xdim = nvirb*ncol; ncv = nvirb*nC CV slots (0 if not extended)
+        # dimensions of the response space: the amplitude vector is an
+        # (nvirb, ncol) matrix, ncol = nocca, xdim = nvirb*ncol
         self.nocca          = None
         self.nvirb          = None
         self.ncol           = None
-        self.ncv            = None
         self.xdim           = None
         self.naux           = None
-        # weight of the CV configurations per adiabatic state (extended)
-        self.gamma_cv       = None
-        # EMRSF-Pi: parent weights and pair-block eigenvalues
-        self.pi_info        = None
-        self.fock_mo        = None
         # compressed amplitude vectors, one (xdim, nroots) array per
         # irrep, for each representation
         self.amps           = {'adiabatic' : None}
@@ -196,13 +131,6 @@ class Mrsftddft(cimethod.Cimethod):
         self.zvec           = None
         # largest canonical multiplier of the frozen-core rotations per state
         self.zeta_max       = None
-        # extended method: canonical multiplier of the O1-O2 rotation per
-        # state and the SOMO gap (Hartree) it is divided by
-        self.zeta_12        = None
-        self.somo_gap       = None
-        # extended method with the Pi parent: pair-block eigenvalues, parent
-        # weights, pair gap, |z_w| and Q_12 per state
-        self.grad_pi        = None
         # timings of the gradient stages
         self.grad_times     = None
         # derivative couplings: list of dicts (pair, etf, d, dE, ...)
@@ -276,24 +204,16 @@ class Mrsftddft(cimethod.Cimethod):
                                 self.mos.T @ fock_ao[1] @ self.mos])
 
         # initialise the library and load the integrals
-        mrsf_init.set_extended(self.extended)
         mrsf_init.set_frozen_core(self.frozen_core)
         mrsf_init.init(self, fock_mo)
         mrsf_init.set_exchange(self.exchange)
         mrsf_init.init_ints(self, self.eri_file(), mo_ints=mo_ints)
         self.nocca, self.nvirb, self.xdim, self.naux = \
             [int(x) for x in mrsf_init.dims()]
-        self.ncol, self.ncv = [int(x) for x in mrsf_init.ext_dims()]
+        self.ncol = self.xdim//self.nvirb
 
         # warm start: the vectors of the guess object aligned to these MOs
         gvecs = self.warm_vectors(guess)
-
-        # extended method: one-body operators, parent weights, kernel cache
-        xcgrid = None
-        if self.extended:
-            self.fock_mo = fock_mo
-            ext_args, xcgrid = self.extended_setup()
-            mrsf_init.init_ext(self, *ext_args, self.eri_file())
 
         # Davidson diagonalisation, irrep by irrep
         nirr = self.n_irrep()
@@ -330,27 +250,14 @@ class Mrsftddft(cimethod.Cimethod):
         self.order_energies()
         n_tot = self.n_states()
 
-        # the grid session (AO cache, kernels, F^G) stays alive for the
-        # other sections and the gradients of this SCF object
-
         # state density matrices: expectation values <Psi|E_pq|Psi> of the
-        # (extended) configuration expansion; for the extended method the
-        # C->V configurations are the singles of the parent (G for
-        # ext_space = published, Pi = w_G G + w_D D + w_S S for pi), whose
-        # weights the density kernel receives
+        # configuration expansion
         dmat_sym = mrsf_density.rdm(self)
 
         if self.verbose:
             mrsf_init.report_timings()
         else:
             mrsf_init.reset_timings()
-
-        # weight of the CV configurations per state (extended method)
-        if self.extended:
-            self.gamma_cv = np.zeros(n_tot, dtype=float)
-            for istate in range(n_tot):
-                X = self.amplitudes(istate)
-                self.gamma_cv[istate] = np.sum(X[:, self.nocca:]**2)
 
         # print the states
         if self.verbose:
@@ -474,11 +381,7 @@ class Mrsftddft(cimethod.Cimethod):
                 output.print_message('  Z-vector warm start: no usable Z-vectors in '
                                      + str(getattr(guess, 'label', self.guess_label)) + '; cold start')
 
-        if self.extended:
-            import graci.interfaces.mrsf.mrsf_egradient as mrsf_egradient
-            driver = mrsf_egradient.EMRSFGradientDriver(self)
-        else:
-            driver = mrsf_gradient.GradientDriver(self)
+        driver = mrsf_gradient.GradientDriver(self)
         if pairs is None:
             res = driver.run(states, zguess=zguess)
             self.nac = None
@@ -504,9 +407,6 @@ class Mrsftddft(cimethod.Cimethod):
         self.zvec_niter      = np.array(res['zvec_niter'])
         self.zvec_resid      = np.array(res['zvec_resid'])
         self.zeta_max        = np.array(res.get('zeta_max', []))
-        self.zeta_12         = np.array(res.get('zeta_12', []))
-        self.somo_gap        = res.get('somo_gap', None)
-        self.grad_pi         = res.get('pi', None)
         self.grad_times      = res['times']
         self.zvec            = np.array(res['zvec'])
 
@@ -526,8 +426,8 @@ class Mrsftddft(cimethod.Cimethod):
         tracked Davidson vectors (guess_vecs; the converged amplitudes of
         objects from older checkpoints), in ascending energy, aligned to the
         present MOs (orthogonal Procrustes rotations of the MO overlap
-        blocks within the orbital classes, the SOMO pair only sign-aligned
-        for extended objects). Returns the (xdim, nguess) array or None.
+        blocks within the orbital classes). Returns the (xdim, nguess)
+        array or None.
         """
         from pyscf import gto
         if guess is None:
@@ -564,90 +464,18 @@ class Mrsftddft(cimethod.Cimethod):
             return None
         Sao = gto.intor_cross('int1e_ovlp', self.scf.mol.mol_obj, guess.scf.mol.mol_obj)
         xk, dmin, ierr = mrsf_overlap.align_vectors(Sao, self.mos, guess.mos, self.occ_ref,
-                                                    guess.occ_ref, self.mult, self.extended, 0, xk)
+                                                    guess.occ_ref, self.mult, 0, xk)
         if ierr in (1, 4, 8):
             output.print_message('  warm start: MO alignment failed (code ' + str(ierr) + '); cold start')
             return None
         msg = ('  warm start from ' + str(guess.label) + ': ' + str(xk.shape[1])
                + ' vectors; smallest aligned MO overlap (core/SOMO/virtual): '
                + ' '.join('{:.4f}'.format(v) for v in dmin))
-        if ierr == 5:
-            msg += '  (WARNING: the SOMO pair has rotated or swapped between the geometries)'
-        if self.verbose or ierr == 5:
+        if self.verbose:
             output.print_message(msg)
         return xk
 
     #
-    def extended_setup(self):
-        """
-        data of the extended method from the per-SCF grid session (shared
-        with the other sections and the gradients of the same SCF object):
-        the arguments of mrsf_init.init_ext (one-body operator of the CV
-        block, Fock-type coupling operators per parent, parent weights,
-        shift, Coulomb scale, mode) and the grid-kernel cache of the singlet
-        CV block (None when no kernel is used). Published model: the
-        closed-shell KS matrix of G (eq. 17 of Oh et al.), the kernel at
-        the G density; EMRSF-Pi: the invariant operators of mrsf_pi.py and
-        the kernel at the ensemble density.
-        """
-        import graci.interfaces.mrsf.mrsf_xc as mrsf_xc
-        import graci.interfaces.mrsf.mrsf_pi as mrsf_pi
-
-        sess = mrsf_xc.get_session(self, self.mem_budget,
-                                   block_bytes=getattr(self, 'kernel_block_bytes', 1.0e6))
-        xc    = str(self.scf.xc).lower()
-        space = str(self.ext_space).lower()
-        model = str(self.ext_model).lower()
-        self.use_kernel = bool(self.mult == 1 and xc != 'hf' and model == 'kernel')
-        xcgrid = None
-        if self.use_kernel:
-            xcgrid = sess.xcgrid
-            if not xcgrid.cache:
-                need = 8.0*xcgrid.ncomp*xcgrid.ngrid*(xcgrid.nao + self.nocca)/1.e9
-                sys.exit('\n ERROR: the extended MRSF-TDDFT kernel requires '
-                         'the AO values cached on the grid: set mem_budget '
-                         'to at least '+'{:.2f}'.format(1.05*need)+' GB')
-        if sess.xcgrid is not None and sess.xcgrid.sym is not None:
-            output.print_message('XC terms of the extended method on {:d} symmetry-unique grid points of {:d} '
-                                 '({})'.format(sess.xcgrid.ngrid, sess.xcgrid.ngrid_all, sess.xcgrid.sym.group))
-        elif sess.sym_note:
-            output.print_message('XC terms of the extended method on the full grid: ' + sess.sym_note)
-        coul = 1.0 if model == 'kernel' else float(self.spc_eff[2])
-        if space == 'published':
-            fone = sess.fock_g(self)
-            fcpl = np.stack([fone, fone, fone], axis=2)
-            args = (fone, fcpl, np.array([1.0, 0.0, 0.0]), 0.0, coul, 1)
-            if self.use_kernel:
-                sess.ensure_g_kernel(False)
-                xcgrid.install_cs_kernel(2.0)
-            self.pi_info = None
-        else:
-            # the DF blocks of the gradient module (SOMO columns, Coulomb
-            # vectors, hole exchange) serve the operator builds
-            import graci.interfaces.mrsf.mrsf_grad as mrsf_grad
-            ierr = mrsf_grad.grad_init(self.eri_file())
-            if ierr != 0:
-                sys.exit('\n ERROR: EMRSF-Pi needs the double-precision DF blocks '
-                         '(gradient module initialisation failed, code '+str(ierr)+')')
-            pi = mrsf_pi.pi_setup(sess, self.fock_mo[0], self.fock_mo[1], float(self.chf_eff))
-            if os.environ.get('GRACI_PI_WFIX'):
-                # diagnostic: the conventions of EMRSF-Pi on the pure-G parent
-                wfix = np.array([1.0, 0.0, 0.0])
-                pi['shift'] = float(pi['Hp'][0, 0])
-                pi['fone'] = mrsf_pi.pi_fone_for_weights(sess, pi, wfix, float(self.chf_eff))
-                pi['w'] = wfix
-                output.print_message('  EMRSF-Pi diagnostic: parent weights forced to (1, 0, 0)')
-            args = (pi['fone'], pi['fcpl'], pi['w'], pi['shift'], coul, 2)
-            if self.use_kernel:
-                sess.ensure_kernel_ens(False)
-                xcgrid.install_cs_kernel(2.0)
-            self.pi_info = {'w': pi['w'], 'pair': pi['pair']}
-            output.print_message('  EMRSF-Pi: pair block eigenvalues (Ha) '
-                                 + ' '.join('{:10.6f}'.format(x) for x in pi['pair'])
-                                 + ', parent weights (G, D, S) '
-                                 + ' '.join('{:8.5f}'.format(x) for x in pi['w']))
-        return args, xcgrid
-
     def check_input(self):
         """sanity checks on the reference and the input"""
 
@@ -692,24 +520,6 @@ class Mrsftddft(cimethod.Cimethod):
         self.exchange = str(self.exchange).lower()
         if self.exchange not in ('auto', 'tensor', 'df'):
             sys.exit('\n ERROR: exchange must be auto, tensor or df')
-        self.precond = str(self.precond).lower()
-        if self.precond not in ('diag', 'inner'):
-            sys.exit('\n ERROR: precond must be diag or inner')
-        self.inner_iter = int(self.inner_iter)
-        if self.inner_iter < 1:
-            sys.exit('\n ERROR: inner_iter must be at least 1')
-        if self.extended and self.precision != 'double':
-            sys.exit('\n ERROR: the extended MRSF-TDDFT method requires '
-                     'precision = double')
-        self.fprime = str(self.fprime).lower()
-        if self.fprime not in ('diagonal', 'covariant'):
-            sys.exit('\n ERROR: fprime must be diagonal or covariant')
-        self.ext_space = str(self.ext_space).lower()
-        if self.ext_space not in ('published', 'pi'):
-            sys.exit('\n ERROR: ext_space must be published or pi')
-        self.ext_model = str(self.ext_model).lower()
-        if self.ext_model not in ('kernel', 'kappa'):
-            sys.exit('\n ERROR: ext_model must be kernel or kappa')
         self.zvec_solver = str(self.zvec_solver).lower()
         if self.zvec_solver not in ('native', 'pcg', 'dense'):
             sys.exit('\n ERROR: zvec_solver must be native, pcg or dense')
@@ -746,7 +556,6 @@ class Mrsftddft(cimethod.Cimethod):
         if self.hfx is not None:
             chf = float(self.hfx)
         self.chf_eff = chf
-        self.ccp_eff = chf if self.ccp is None else float(self.ccp)
 
         if self.spc is None:
             self.spc_eff = [chf, chf, chf]
@@ -780,8 +589,7 @@ class Mrsftddft(cimethod.Cimethod):
     #
     def amplitudes(self, istate, rep='adiabatic'):
         """compressed amplitude array (nvirb, ncol) of adiabatic state
-        istate: columns :nocca the MRSF amplitudes x(a,i), columns nocca:
-        the CV amplitudes y(a,i) of the extended method"""
+        istate"""
         irr, st = self.state_sym(istate)
         x = self.amps[rep][irr][:, st]
         ncol = self.nocca if self.ncol is None else self.ncol
@@ -810,12 +618,7 @@ class Mrsftddft(cimethod.Cimethod):
                 c = X[a, i]
                 if abs(c) < thresh:
                     continue
-                if i >= self.nocca:
-                    # CV configuration of the extended method
-                    if a < 2:
-                        continue
-                    lbl = molbl(hmap[i-self.nocca])+' -> '+molbl(pmap[a])+' (CV)'
-                elif a == 0 and i == nc:
+                if a == 0 and i == nc:
                     lbl = 'O1,O2 open-shell'
                 elif a == 0 and i == nc+1:
                     lbl = molbl(hmap[i])+' -> '+molbl(pmap[a])+' (O2 -> O1)'
@@ -850,13 +653,6 @@ class Mrsftddft(cimethod.Cimethod):
         if type(ket).__name__ != 'Mrsftddft':
             sys.exit('\n ERROR: MRSF transition densities require two '
                      'Mrsftddft objects')
-        if bool(getattr(self, 'extended', False)) != bool(getattr(ket, 'extended', False)):
-            sys.exit('\n ERROR: MRSF transition densities require two '
-                     'extended or two standard MRSF-TDDFT objects')
-        if (str(getattr(self, 'ext_space', 'published')).lower() !=
-                str(getattr(ket, 'ext_space', 'published')).lower()):
-            sys.exit('\n ERROR: MRSF transition densities require the same '
-                     'extension space (ext_space) for the bra and ket objects')
         if np.any(self.mos != ket.mos):
             sys.exit('\n ERROR: MRSF transition densities require the '
                      'same MOs for the bra and ket objects')
@@ -874,21 +670,9 @@ class Mrsftddft(cimethod.Cimethod):
         (determinant-factorised two-index determinants, no truncation) or
         'tlf0' | 'tlf1' | 'tlf2' (truncated Leibniz formula, JCTC 15, 882
         (2019)); align: align the ket MOs to the bra MOs within each orbital
-        class before the evaluation. Standard and extended objects can be
-        combined (a standard object is an extended one without CV
-        amplitudes); two extended objects need the same ext_space (parent
-        Pi: exact method only, each object with its own parent weights).
+        class before the evaluation.
         Returns (overlap list, ierr).
         """
-        spaces = [str(getattr(o, 'ext_space', 'published')).lower() for o in (self, ket)
-                  if getattr(o, 'extended', False)]
-        if len(spaces) == 2 and spaces[0] != spaces[1]:
-            sys.exit('\n ERROR: MRSF overlaps between extended objects require the same '
-                     'extension space (ext_space) for the bra and ket objects')
-        if 'pi' in spaces and str(method).lower() != 'exact':
-            sys.exit('\n ERROR: state overlaps for ext_space = pi are available with '
-                     'mrsf_method = exact only')
-
         if type(ket).__name__ != 'Mrsftddft':
             sys.exit('\n ERROR: MRSF overlaps require two Mrsftddft objects')
         for attr in ('nmo', 'nocca', 'nvirb', 'nel'):

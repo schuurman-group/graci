@@ -97,7 +97,7 @@ def align_zvec(ci_old, ci_new, states):
         return None
     Sao = gto.intor_cross('int1e_ovlp', ci_new.scf.mol.mol_obj, ci_old.scf.mol.mol_obj)
     Zloc, dmin, ierr = mrsf_overlap.align_vectors(Sao, ci_new.mos, ci_old.mos, ci_new.occ_ref, ci_old.occ_ref,
-                                                  ci_new.mult, bool(getattr(ci_new, 'extended', False)), 1, Zloc)
+                                                  ci_new.mult, 1, Zloc)
     if ierr in (1, 4, 8):
         return None
     z0 = np.zeros((len(Rp_n), len(states)))
@@ -270,11 +270,9 @@ class GradientDriver:
         self.dims = (self.nocca, self.nvirb, self.naux)
         # library: make sure the integrals of this CI object are loaded
         fock_mo = [self.fa, self.fb]
-        # the gradient session of the library is a standard (non-extended)
-        # one with the full core: the amplitudes of the state are supplied
-        # from Python and the gradient kernels work on the MRSF layout
+        # the gradient session of the library has the full core: the
+        # amplitudes of the state are supplied from Python
         with self.tm('setup: library integrals'):
-            mrsf_init.set_extended(False)
             mrsf_init.set_frozen_core(0)
             mrsf_init.init(ci, fock_mo)
             mrsf_init.set_exchange(getattr(ci, 'exchange', 'auto'))
@@ -814,7 +812,7 @@ class GradientDriver:
                    'resid': resid}
 
     # ------------------------------------------------------------------
-    # per-state stages (the extended-method driver overrides these)
+    # per-state stages
     # ------------------------------------------------------------------
     def exchange_pass(self, sd):
         """exchange-channel pass of the state (the large families)"""
@@ -875,14 +873,9 @@ class GradientDriver:
         with self.tm('fam: P_factors/AO'):
             fac = self.P_quadratic(Xt, Za, Zb, pzeta)
             if self.is_dft:
-                sd['passes'] = self.density_passes(sd, Pa, Pb)
+                sd['passes'] = self.xcgrid.passes([Pa, Pb])
             P_ao = (C @ Pa @ C.T, C @ Pb @ C.T)
         return entries, W, P_ao, fac
-
-    def density_passes(self, sd, Pa, Pb):
-        """passes on the symmetry-unique grid points for the densities of
-        the XC gradient terms of a vector: the relaxed densities (MO)"""
-        return self.xcgrid.passes([Pa, Pb])
 
     def symmetry_data(self):
         """(Symmetry object, tables of the AOs and of the auxiliary
@@ -933,16 +926,6 @@ class GradientDriver:
                              'states (deviation %.1e); all atom pairs and triples are used' % dev)
         return None
 
-    def probe_g_factors(self, sd):
-        """hook: factor pairs (LM, RM, LS) of the G-density probe terms of
-        the extended method; None for standard MRSF"""
-        return None
-
-    def extra_density(self, sd):
-        """hook: additional MO density contracted with the core-Hamiltonian
-        derivative (the extended method's F^G density M); None otherwise"""
-        return None
-
     # ------------------------------------------------------------------
     # the gradient of a list of states
     # ------------------------------------------------------------------
@@ -955,8 +938,7 @@ class GradientDriver:
         couplings, which carry the symmetry of the pair of states).
         names: optional labels of the vectors in the messages ('state n').
         xts: optional explicit expanded amplitude matrices X~ (nvirb, nocca),
-        one per entry of states (extended objects: the stacked arrays of
-        expanded_amplitudes), used instead of the states' amplitudes
+        one per entry of states, used instead of the states' amplitudes
         (states then only label the vectors). Every term of the response
         part is quadratic in X~ (no excitation-energy term), which nac()
         relies on. extra_rhs: optional per-vector MO matrices (or None)
@@ -970,9 +952,6 @@ class GradientDriver:
         all vectors unchanged. Default: none for the gradients of states;
         with symmetrize = False and no vec_irreps all rotations, pairs and
         triples are used."""
-        if (xts is not None or extra_rhs is not None) and not getattr(self, 'supports_xts', True):
-            raise NotImplementedError('explicit amplitudes and extra right-hand sides '
-                                      'are not yet available for this gradient driver')
         mol, C = self.mol, self.C
         nst = len(states)
         times = {}
@@ -1054,7 +1033,7 @@ class GradientDriver:
                                      ('state %d' % (ist + 1) if names is None else names[k], info['resid'][k]))
         # pass 2: families, energy-weighted density, AO assembly
         t0 = time.time()
-        fam_states, entry_state, W_list, P_list, fac_list, gfac_list, Mx_list = [], [], [], [], [], [], []
+        fam_states, entry_state, W_list, P_list, fac_list = [], [], [], [], []
         for k, ist in enumerate(states):
             sd = sds[k]
             if sd['st'] is None:
@@ -1063,8 +1042,6 @@ class GradientDriver:
             fam_states += entries
             entry_state += [k]*len(entries)
             W_list.append(W); P_list.append(P); fac_list.append(fac)
-            gfac_list.append(self.probe_g_factors(sd))
-            Mx_list.append(self.extra_density(sd))
             sd['st'] = None
         times['families'] = time.time() - t0
         # reference two-electron families (first entry of the AO pass)
@@ -1080,10 +1057,7 @@ class GradientDriver:
         dens = [self.Da + self.Db]
         Wmats = [self.W_ref]
         for k in range(nst):
-            Pt = P_list[k][0] + P_list[k][1]
-            if Mx_list[k] is not None:
-                Pt = Pt + C @ Mx_list[k] @ C.T
-            dens.append(Pt)
+            dens.append(P_list[k][0] + P_list[k][1])
             Wmats.append(W_list[k])
         dens = np.array(dens); Wmats = np.array(Wmats)
         # symmetry-unique atom pairs and triples, if every vector of the
@@ -1117,7 +1091,7 @@ class GradientDriver:
         t0 = time.time()
         if self.is_dft:
             passes = [sd['passes'] for sd in sds]
-            dexc_ref_probe, dexc_all = self.grad_xc_probe_multi(fac_list, gfac_list, passes)
+            dexc_ref_probe, dexc_all = self.grad_xc_probe_multi(fac_list, passes)
             if self.xcgrid.sym is not None:
                 self.xc_info['passes'] = [p.n for p in passes]
             if self.dexc_ref is None:
@@ -1158,13 +1132,8 @@ class GradientDriver:
             times['xc_calls'] = self.xcgrid.ncalls_kernel
             times['xc_probe'] = self.xcgrid.time_probe
             times['xc_cached'] = self.xcgrid.cache
-        # canonical multipliers: max |zeta| over the frozen-active core pairs per state and, for the
-        # extended method (last pair of N), the multiplier of the O1-O2 rotation
-        somo_gap = getattr(self, 'somo_gap', None)
-        nsp = 1 if somo_gap is not None else 0
-        zeta_max = np.array([np.abs(sd['zeta'][:len(sd['zeta'])-nsp]).max() if len(sd['zeta']) > nsp else 0.0
-                             for sd in sds])
-        zeta_12 = np.array([sd['zeta'][-1] for sd in sds]) if nsp else np.zeros(len(sds))
+        # canonical multipliers: max |zeta| over the frozen-active core pairs per state
+        zeta_max = np.array([np.abs(sd['zeta']).max() if len(sd['zeta']) > 0 else 0.0 for sd in sds])
         self.debug = {'sds': sds, 'Z': Z, 'W': W_list, 'P': P_list}
         return {'zvec_stats': dict(getattr(self, 'zvec_stats', {})),
                 'petite': dict(self.petite_info),
@@ -1172,7 +1141,7 @@ class GradientDriver:
                 'grad': grads, 'grad_ref': self.grad_ref, 'zvec_niter': info['niter'],
                 'zvec_resid': info['resid'], 'zvec_converged': info['converged'],
                 'parts': parts, 'times': times, 'P_ao': P_list, 'zeta_max': zeta_max,
-                'zeta_12': zeta_12, 'somo_gap': somo_gap, 'zvec': np.array(Z)}
+                'zvec': np.array(Z)}
 
     # ------------------------------------------------------------------
     # non-adiabatic couplings between states of the same multiplicity
@@ -1357,7 +1326,7 @@ class GradientDriver:
         gres['grad'] = g[sel]
         if mol.symmetry:
             gres['grad'] = scf_grad.symmetrise(mol, g[sel])
-        for key in ('zvec_niter', 'zvec_resid', 'zvec_converged', 'zeta_max', 'zeta_12'):
+        for key in ('zvec_niter', 'zvec_resid', 'zvec_converged', 'zeta_max'):
             gres[key] = np.asarray(res[key])[sel]
         # Z-vectors of the states (warm start of the next geometry, columns
         # matching the state list)
@@ -1525,57 +1494,28 @@ class GradientDriver:
             L[:, nocca:, 1] += add
         return L, R
 
-    def grad_xc_probe_multi(self, fac_list, gfac_list=None, passes=None):
+    def grad_xc_probe_multi(self, fac_list, passes=None):
         """XC probe terms of all states and the reference XC gradient on the
         fixed grid through the library grid module (quadratic-form probe):
-        fac_list holds per state (Bexp, terms) from P_quadratic, gfac_list
-        the G-density entries (Bexp_g, terms) of the extended method or None,
-        passes the passes of the states on the symmetry-unique grid points
-        (density_passes). Returns (dexc_ref, [dexc_k])."""
-        nst = len(fac_list)
-        nocca = self.nocca
-        with_g = gfac_list is not None and any(gf is not None for gf in gfac_list)
-        blocks, offs = [], []
-        ncols = 0
-        for v in range(nst):
-            offs.append(ncols)
-            blocks.append(fac_list[v][0]); ncols += fac_list[v][0].shape[1]
-            if with_g:
-                blocks.append(gfac_list[v][0]); ncols += gfac_list[v][0].shape[1]
-        Bexp = np.hstack(blocks) if ncols > 0 else np.zeros((self.nao, 0))
-        # a fifth kind (the T^cv density of the Pi parent) when the G entries carry it
-        with_w = bool(with_g and getattr(self, 'probe_with_w', False))
-        nkind = 5 if with_w else 4
-        empty = (0, np.zeros(0, int), np.zeros((0, 0)))
-        terms = []
-        for v in range(nst):
-            tv = [fac_list[v][1]['a'], fac_list[v][1]['b']]
-            if with_g:
-                tv += [gfac_list[v][1]['M'], gfac_list[v][1]['S']]
-                if with_w:
-                    tv.append(gfac_list[v][1].get('T', empty))
-            else:
-                tv += [empty, empty]
-            terms.append(tv)
+        fac_list holds per state (Bexp, terms) from P_quadratic, passes the
+        passes of the states on the symmetry-unique grid points
+        (XCGrid.passes). Returns (dexc_ref, [dexc_k])."""
+        nst, nocca = len(fac_list), self.nocca
+        offs = np.cumsum([0] + [fac[0].shape[1] for fac in fac_list])
+        Bexp = np.hstack([fac[0] for fac in fac_list])
+        terms = [[fac[1]['a'], fac[1]['b']] for fac in fac_list]
         maxnb = max(2, max(t[0] for tv in terms for t in tv))
-        nb = np.zeros((nkind, nst), dtype=np.int32); idx = np.zeros((maxnb, nkind, nst), dtype=np.int32)
-        S = np.zeros((maxnb, maxnb, nkind, nst))
+        nb = np.zeros((2, nst), dtype=np.int32); idx = np.zeros((maxnb, 2, nst), dtype=np.int32)
+        S = np.zeros((maxnb, maxnb, 2, nst))
         for v in range(nst):
-            nstate = fac_list[v][0].shape[1]
             for k, (n, ix, Sm) in enumerate(terms[v]):
-                nb[k, v] = n
-                if n == 0:
-                    continue
                 ix = np.asarray(ix, dtype=np.int64).copy()
-                off = offs[v] + (nstate if k >= 2 else 0)
-                ix[ix > nocca] += off
+                ix[ix > nocca] += offs[v]
+                nb[k, v] = n
                 idx[:n, k, v] = ix
                 S[:n, :n, k, v] = Sm
-        with_kxc = with_g and bool(getattr(self, 'probe_with_kxc', getattr(self, 'use_kernel', False)))
-        de, deG = self.xcgrid.probe_atoms(Bexp, nb, idx, S, with_g=with_g, with_kxc=with_kxc, with_w=with_w,
-                                          passes=passes)
-        out = [de[v + 1] if deG is None else de[v + 1] + deG[v] for v in range(nst)]
-        return de[0], out
+        de = self.xcgrid.probe_atoms(Bexp, nb, idx, S, passes=passes)
+        return de[0], list(de[1:])
 
     def grad_xc_probe_multi_pyscf(self, P_list):
         """reference implementation with PySCF's grid routines (unused):

@@ -435,7 +435,6 @@ def print_mrsftddft_states(ci_method):
                       +', spin-pair couplings: '
                       +', '.join('{:6.4f}'.format(x) for x in ci_method.spc_eff)
                       +'\n')
-        extended = bool(getattr(ci_method, 'extended', False))
         outfile.write(' Response space: nocc(alpha) = '+str(ci_method.nocca)
                       +', nvirt(beta) = '+str(ci_method.nvirb)
                       +', dimension = '+str(ci_method.xdim)
@@ -444,23 +443,6 @@ def print_mrsftddft_states(ci_method):
         if nfc > 0:
             outfile.write(' Frozen core: '+str(nfc)+' doubly occupied MOs '
                           'excluded from the response space\n')
-        if extended:
-            pi = str(getattr(ci_method, 'ext_space', 'published')).lower() == 'pi'
-            outfile.write(' Extended MRSF-TDDFT: '+str(ci_method.ncv)
-                          +' core-to-virtual configurations of '
-                          +('the invariant lowest pair state (EMRSF-Pi)' if pi
-                            else 'the closed-shell configuration G')
-                          +' added, c_cp = '+'{:6.4f}'.format(ci_method.ccp_eff)
-                          +(', XC kernel in the CV block' if ci_method.use_kernel
-                            else ', no XC kernel in the CV block')
-                          +(', Coulomb term scaled by kappa' if str(getattr(ci_method, 'ext_model', 'kernel')).lower() == 'kappa' else '')
-                          +'\n')
-            info = getattr(ci_method, 'pi_info', None)
-            if pi and info is not None:
-                outfile.write(' EMRSF-Pi parent weights (G, D, S): '
-                              +' '.join('{:8.5f}'.format(x) for x in info['w'])
-                              +'; pair-block eigenvalues (Ha): '
-                              +' '.join('{:10.6f}'.format(x) for x in info['pair'])+'\n')
         for irrep in ci_method.irreps_nonzero():
             niter, iconv = ci_method.diag_info[irrep]
             outfile.write(' irrep '+str(irrlbl[irrep]).ljust(4)+': '
@@ -468,9 +450,8 @@ def print_mrsftddft_states(ci_method):
                           +str(niter)+' Davidson iterations'
                           +('' if iconv == 1 else ' (NOT CONVERGED)')+'\n')
 
-        gcol = '   gamma_CV' if extended else ''
         outfile.write('\n State  Sym      Energy (Ha)    dE_ref (eV)'
-                      '   dE_0 (eV)'+gcol+'   Dominant amplitudes\n')
+                      '   dE_0 (eV)   Dominant amplitudes\n')
         for i in range(n_tot):
             irr, st = ci_method.state_sym(i)
             e   = ci_method.energies[i]
@@ -479,12 +460,11 @@ def print_mrsftddft_states(ci_method):
                 ampstr = ''
             else:
                 ampstr = '  '.join('{:7.4f} {}'.format(c, l) for c, l in amp[:3])
-            gstr = '   {:8.4f}'.format(ci_method.gamma_cv[i]) if extended else ''
-            outfile.write(' {:4d}  {:4s} {:16.10f} {:12.4f} {:12.4f}{}   {}\n'.format(
+            outfile.write(' {:4d}  {:4s} {:16.10f} {:12.4f} {:12.4f}   {}\n'.format(
                 i+1, str(irrlbl[irr]), e, (e-e_ref)*constants.au2ev,
-                (e-e0)*constants.au2ev, gstr, ampstr))
+                (e-e0)*constants.au2ev, ampstr))
             for c, l in amp[3:]:
-                outfile.write(' '*(55 + (11 if extended else 0))+'{:7.4f} {}\n'.format(c, l))
+                outfile.write(' '*55+'{:7.4f} {}\n'.format(c, l))
         outfile.flush()
 
     return
@@ -737,21 +717,6 @@ def print_mrsftddft_gradient_results(ci, states, res):
             outfile.write('\n Frozen core: '+str(nfc)+' doubly occupied MOs; canonical '
                           'multipliers of the frozen-active core rotations, max |zeta| per state: '+
                           ' '.join('{:.2e}'.format(v) for v in res.get('zeta_max', [])))
-        if res.get('somo_gap', None) is not None:
-            outfile.write('\n Extended method: SOMO gap {:.4f} Ha{:s}; canonical multiplier of the '
-                          'O1-O2 rotation, zeta_12 per state: '.format(
-                              float(res['somo_gap']),
-                              '  (WARNING: small gap, zeta_12 ~ 1/gap)' if res['somo_gap'] < 1.0e-2 else '')+
-                          ' '.join('{:.2e}'.format(v) for v in res.get('zeta_12', [])))
-        if res.get('pi', None) is not None:
-            pi = res['pi']
-            outfile.write('\n Extended method, parent Pi: pair-block eigenvalues {:.6f} {:.6f} {:.6f} Ha, '
-                          'w = ({:.5f} {:.5f} {:.5f}), gap {:.4f} Ha{:s}'.format(
-                              *[float(v) for v in pi['pair']], *[float(v) for v in pi['w']], float(pi['gap']),
-                              '  (WARNING: small gap, z_w ~ 1/gap)' if float(pi['gap']) < 1.0e-2 else ''))
-            outfile.write('\n   per state: |z_w| '+' '.join('{:.2e}'.format(v) for v in pi['zw_norm'])+
-                          ';  Q_12 = F_12 - F_21 (0 by invariance) '+
-                          ' '.join('{:.1e}'.format(v) for v in pi['q12']))
         t = res['times']
         outfile.write('\n Timings (s): reference gradient {:.2f}, '
                       'RHS {:.2f}, Z-vector {:.2f}, families {:.2f}, '

@@ -121,14 +121,6 @@ def metric(auxmol):
     return mrsf_dfgrad.Metric(scipy.linalg.cholesky(auxmol.intor('int2c2e', hermi=1), lower=True))
 
 #
-def set_extended(flag):
-    """select the extended (EMRSF) response space; must precede init()"""
-
-    libs.lib_func('mrsf_set_extended', (bool(flag),))
-
-    return
-
-#
 def set_frozen_core(nfc):
     """number of doubly occupied MOs (the lowest by orbital energy)
     excluded from the response space; must precede init()"""
@@ -147,53 +139,6 @@ def set_exchange(mode):
     libs.lib_func('mrsf_set_exchange', (m,))
 
     return
-
-#
-def init_ext(ci_method, fone, fcpl, wpi, shift, coul, mode, eri_file):
-    """extended-method data: fone (nmo, nmo) one-body operator of the CV
-    block (published model: the closed-shell KS matrix of G, corrected to
-    F' in the library; EMRSF-Pi: the invariant operator), fcpl (nmo, nmo,
-    3) one-body operators of the Fock-type coupling terms per parent G, D,
-    S, wpi (3) parent weights, shift (Pi pair energy; ignored for the
-    published model), coul (scale of the singlet CV Coulomb term), mode
-    (1 published, 2 Pi); coupling scale ci_method.ccp_eff and kernel flag
-    ci_method.use_kernel; after init_ints() and, when the kernel is used,
-    after the grid initialisation (mrsf_xc.XCGrid)"""
-
-    nmo = int(ci_method.nmo)
-    # the particle-core block is read from the file when the integrals were
-    # loaded by a standard section before (the file may still be unwritten)
-    if not blocked():
-        ao2mo.ensure_file(eri_file)
-    fone = np.asfortranarray(np.asarray(fone, dtype=float).reshape(nmo, nmo))
-    fcpl = np.asfortranarray(np.asarray(fcpl, dtype=float).reshape(nmo, nmo, 3))
-    wpi = np.asfortranarray(np.asarray(wpi, dtype=float).reshape(3))
-    # F' correction of the published model: 1 = diagonal, 2 = covariant (Part XII)
-    fprime = {'diagonal': 1, 'covariant': 2}[str(getattr(ci_method, 'fprime', 'covariant')).lower()]
-    args = (nmo, fone, fcpl, wpi, float(shift), float(ci_method.ccp_eff),
-            bool(ci_method.use_kernel), float(coul), int(mode), fprime, eri_file)
-    libs.lib_func('mrsf_ext_initialise', args)
-
-    return
-
-#
-def parent_tables(mult, X):
-    """the library's pinned coupling tables of parent X (1 G, 2 D, 3 S) for
-    the multiplicity mult: dict of F-ordered arrays Jco, Kco, Fco (2,2),
-    Wco (2,3,2), Jov, Kov, Fov (2,2), Wov (2,3,2), A, B (2,2), Joo (3),
-    Koo (3,4), Fblk (3) (0-based indices, see mrsf_extended.f90)"""
-    shapes = [('Jco', (2, 2)), ('Kco', (2, 2)), ('Fco', (2, 2)), ('Wco', (2, 3, 2)),
-              ('Jov', (2, 2)), ('Kov', (2, 2)), ('Fov', (2, 2)), ('Wov', (2, 3, 2)),
-              ('A', (2, 2)), ('B', (2, 2)), ('Joo', (3,)), ('Koo', (3, 4)), ('Fblk', (3,))]
-    arrs = [np.zeros(shp, dtype=np.float64, order='F') for _, shp in shapes]
-    libs.lib_func('mrsf_ext_parent_tables', (int(mult), int(X)) + tuple(arrs))
-    return {name: np.array(a) for (name, _), a in zip(shapes, arrs)}
-
-
-def ext_dims():
-    """returns (ncol, ncv): columns of the response vector and CV slots"""
-
-    return libs.lib_func('mrsf_get_ext_dims', (0, 0))
 
 #
 def dims():

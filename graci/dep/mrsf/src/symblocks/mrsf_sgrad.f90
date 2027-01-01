@@ -71,55 +71,6 @@ contains
   end function threads
 
 !######################################################################
-! sg_kg: K_pq = sum_Q sum_{i<=nG} B^Q_pi B^Q_qi (MO indices): one matrix
-! product per irrep of p, q and irrep of i
-!######################################################################
-  subroutine sg_kg(nG, K)
-
-    integer(is), intent(in) :: nG
-    real(dp), intent(out)   :: K(nmo,nmo)
-
-    integer(is), allocatable :: mo(:)
-    real(dp), allocatable    :: W(:,:), Kg(:,:)
-    integer(is) :: g, ki, GG, n, nv1, j, q, c, nj, a, na
-
-    K = 0.0_dp
-    do g = 1, nir
-       ! holes, then virtuals of the irrep
-       na = count(ps(p0(g)+1:p0(g)+npi(g)) <= 2)
-       nv1 = npi(g) - na
-       n = nhi(g) + nv1
-       if (n == 0) cycle
-       allocate(mo(n), Kg(n,n))
-       Kg = 0.0_dp
-       mo(1:nhi(g)) = Hmap(hs(h0(g)+1:h0(g)+nhi(g)))
-       mo(nhi(g)+1:n) = Pmap(ps(p0(g)+na+1:p0(g)+npi(g)))
-       do ki = 1, nir
-          GG = smul(g, ki)
-          nj = count(hs(h0(ki)+1:h0(ki)+nhi(ki)) <= nG)
-          if (nj == 0 .or. nqi(GG) == 0) cycle
-          allocate(W(n,nj*nqi(GG)))
-          !$omp parallel do private(q, j, c, a) schedule(static)
-          do q = 1, nqi(GG)
-             do j = 1, nj
-                c = (q-1)*nj + j
-                a = ohh(ki,GG) + (j-1)*nhi(g)
-                W(1:nhi(g),c) = bhh(GG)%B(a+1:a+nhi(g),q)
-                a = oph(ki,GG) + (j-1)*npi(g) + na
-                W(nhi(g)+1:n,c) = bph(GG)%B(a+1:a+nv1,q)
-             enddo
-          enddo
-          !$omp end parallel do
-          call dgemm('N','T', n, n, nj*nqi(GG), 1.0_dp, W, n, W, n, 1.0_dp, Kg, n)
-          deallocate(W)
-       enddo
-       K(mo,mo) = Kg
-       deallocate(mo, Kg)
-    enddo
-
-  end subroutine sg_kg
-
-!######################################################################
 ! sg_bso: B^Q_{p,O_x} for all MOs p
 !######################################################################
   subroutine sg_bso(Bso)
