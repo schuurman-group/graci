@@ -273,6 +273,7 @@ class GradientDriver:
         # the gradient session of the library has the full core: the
         # amplitudes of the state are supplied from Python
         with self.tm('setup: library integrals'):
+            mrsf_init.set_variant('mrsf')
             mrsf_init.set_frozen_core(0)
             mrsf_init.init(ci, fock_mo)
             mrsf_init.set_exchange(getattr(ci, 'exchange', 'auto'))

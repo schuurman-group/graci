@@ -25,6 +25,10 @@ class Mrsftddft(cimethod.Cimethod):
         # user defined quantities
         # target manifold: 1 (singlets) or 3 (triplets)
         self.mult           = 1
+        # 'mrsf': MRSF-TDDFT; 'cv-mrsf': CV-MRSF-TDDFT, the core -> virtual
+        # configurations on all states of the two SOMOs (invariant to
+        # rotations of the SOMOs and within the other orbital classes)
+        self.variant        = 'mrsf'
         # extra roots tracked by the Davidson solver
         self.nextra         = 3
         # Davidson residual-norm threshold
@@ -181,7 +185,7 @@ class Mrsftddft(cimethod.Cimethod):
 
         # write the output logfile header for this run
         if self.verbose:
-            output.print_mrsftddft_header(self.label)
+            output.print_mrsftddft_header(self.label, self.method_name())
             output.print_coords(self.scf.mol.crds, self.scf.mol.asym)
 
         # spin Fock matrices in the MO basis of self.mos
@@ -204,6 +208,7 @@ class Mrsftddft(cimethod.Cimethod):
                                 self.mos.T @ fock_ao[1] @ self.mos])
 
         # initialise the library and load the integrals
+        mrsf_init.set_variant(self.variant)
         mrsf_init.set_frozen_core(self.frozen_core)
         mrsf_init.init(self, fock_mo)
         mrsf_init.set_exchange(self.exchange)
@@ -252,7 +257,7 @@ class Mrsftddft(cimethod.Cimethod):
 
         # state density matrices: expectation values <Psi|E_pq|Psi> of the
         # configuration expansion
-        dmat_sym = mrsf_density.rdm(self)
+        dmat_sym = mrsf_density.rdm(self) if self.variant == 'mrsf' else None
 
         if self.verbose:
             mrsf_init.report_timings()
@@ -262,6 +267,12 @@ class Mrsftddft(cimethod.Cimethod):
         # print the states
         if self.verbose:
             output.print_mrsftddft_states(self)
+
+        if dmat_sym is None:
+            output.print_message('  CV-MRSF-TDDFT: state densities and moments are not available yet')
+            if not self.keep_ints:
+                mrsf_init.finalize()
+            return True
 
         # store the density matrices in adiabatic energy order
         self.dmats['adiabatic'] = np.zeros((n_tot, self.nmo, self.nmo),
@@ -436,6 +447,9 @@ class Mrsftddft(cimethod.Cimethod):
             output.print_message('  warm start: the guess object ' + str(self.guess_label)
                                  + ' holds no MRSF-TDDFT vectors; cold start')
             return None
+        if self.variant != 'mrsf':
+            output.print_message('  warm start: not available yet for CV-MRSF-TDDFT; cold start')
+            return None
         for attr in ('mult', 'nmo', 'nocca', 'nvirb', 'nel', 'ncol'):
             if getattr(guess, attr, None) != getattr(self, attr):
                 output.print_message('  warm start: the guess object ' + str(guess.label)
@@ -485,6 +499,19 @@ class Mrsftddft(cimethod.Cimethod):
 
         if int(self.mult) not in (1, 3):
             sys.exit('\n ERROR: MRSF-TDDFT mult must be 1 or 3')
+
+        self.variant = str(self.variant).lower()
+        if self.variant not in ('mrsf', 'cv-mrsf'):
+            sys.exit('\n ERROR: variant must be mrsf or cv-mrsf')
+        if self.variant == 'cv-mrsf':
+            if self.spc is not None:
+                sys.exit('\n ERROR: variant = cv-mrsf has no spin-pair coupling '
+                         'factors: remove the keyword spc')
+            if self.precision != 'double':
+                sys.exit('\n ERROR: variant = cv-mrsf requires precision = double')
+            if self.grad_states is not None or self.nac_pairs is not None:
+                sys.exit('\n ERROR: gradients and derivative couplings are not '
+                         'available yet for variant = cv-mrsf')
 
         if self.charge != self.scf.charge:
             sys.exit('\n ERROR: MRSF-TDDFT charge must equal the SCF charge')
@@ -554,6 +581,10 @@ class Mrsftddft(cimethod.Cimethod):
                      'supported in MRSF-TDDFT')
 
         if self.hfx is not None:
+            if self.variant == 'cv-mrsf' and abs(float(self.hfx) - chf) > 1.e-10:
+                sys.exit('\n ERROR: variant = cv-mrsf requires the exchange '
+                         'fraction of the functional ({:.4f}): remove the '
+                         'keyword hfx'.format(chf))
             chf = float(self.hfx)
         self.chf_eff = chf
 
@@ -568,6 +599,11 @@ class Mrsftddft(cimethod.Cimethod):
             self.spc_eff = list(spc)
 
         return
+
+    #
+    def method_name(self):
+        """name of the method in the output"""
+        return {'mrsf': 'MRSF-TDDFT', 'cv-mrsf': 'CV-MRSF-TDDFT'}[self.variant]
 
     #
     def eri_file(self):
@@ -596,6 +632,13 @@ class Mrsftddft(cimethod.Cimethod):
         return np.reshape(x, (self.nvirb, ncol), order='F')
 
     #
+    def cv_weight(self, istate, rep='adiabatic'):
+        """weight of the core -> virtual configurations in state istate"""
+        nc = self.nocca - 2
+        X  = self.amplitudes(istate, rep)
+        return float(np.sum(X[2:, :nc]**2) + np.sum(X[:, self.nocca:]**2))
+
+    #
     def dominant_amplitudes(self, istate, thresh=None, rep='adiabatic'):
         """
         list of (coefficient, label) for the amplitudes of state istate
@@ -612,13 +655,28 @@ class Mrsftddft(cimethod.Cimethod):
         def molbl(p):
             return str(p+1)+'('+str(irrlbl[self.mosym[p]])+')'
 
+        # CV-MRSF: state of the two SOMOs in the core -> virtual configurations
+        # and, for the triplets, the spin of the excited pair (the SOMO
+        # triplet occurs with both)
+        somo = ['O1^2', 'O2^2', 'singlet O1O2', 'triplet O1O2']
+        cvlbl = ''
+        if self.ncol is not None and self.ncol > self.nocca:
+            cvlbl = ', triplet O1O2, triplet pair'
+            if self.mult == 3:
+                somo[3] += ', singlet pair'
+
         out = []
         for i in range(X.shape[1]):
             for a in range(self.nvirb):
                 c = X[a, i]
                 if abs(c) < thresh:
                     continue
-                if a == 0 and i == nc:
+                if i >= len(hmap):
+                    k, j = divmod(i - len(hmap), nc)
+                    lbl = molbl(hmap[j])+' -> '+molbl(pmap[a])+', '+somo[k]
+                elif a > 1 and i < nc:
+                    lbl = molbl(hmap[i])+' -> '+molbl(pmap[a])+cvlbl
+                elif a == 0 and i == nc:
                     lbl = 'O1,O2 open-shell'
                 elif a == 0 and i == nc+1:
                     lbl = molbl(hmap[i])+' -> '+molbl(pmap[a])+' (O2 -> O1)'
@@ -653,6 +711,9 @@ class Mrsftddft(cimethod.Cimethod):
         if type(ket).__name__ != 'Mrsftddft':
             sys.exit('\n ERROR: MRSF transition densities require two '
                      'Mrsftddft objects')
+        if 'cv-mrsf' in (self.variant, ket.variant):
+            sys.exit('\n ERROR: transition densities are not available yet for '
+                     'variant = cv-mrsf')
         if np.any(self.mos != ket.mos):
             sys.exit('\n ERROR: MRSF transition densities require the '
                      'same MOs for the bra and ket objects')
@@ -675,6 +736,8 @@ class Mrsftddft(cimethod.Cimethod):
         """
         if type(ket).__name__ != 'Mrsftddft':
             sys.exit('\n ERROR: MRSF overlaps require two Mrsftddft objects')
+        if 'cv-mrsf' in (self.variant, ket.variant):
+            sys.exit('\n ERROR: overlaps are not available yet for variant = cv-mrsf')
         for attr in ('nmo', 'nocca', 'nvirb', 'nel'):
             if getattr(self, attr) != getattr(ket, attr):
                 sys.exit('\n ERROR: MRSF overlaps require bra and ket objects '

@@ -130,6 +130,15 @@ def set_frozen_core(nfc):
     return
 
 #
+def set_variant(variant):
+    """'mrsf' or 'cv-mrsf' (response space with the C -> V sets on all
+    SOMO states); must precede init()"""
+
+    libs.lib_func('mrsf_set_variant', ({'mrsf': 0, 'cv-mrsf': 1}[variant],))
+
+    return
+
+#
 def set_exchange(mode):
     """exchange term of the sigma vectors: 'auto' (explicit (ij|ab) tensor
     when it fits mem_budget, else the DF plane sweep), 'tensor', 'df';

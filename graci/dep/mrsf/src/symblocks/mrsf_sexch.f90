@@ -364,22 +364,6 @@ contains
   end subroutine sx_add_kx
 
 !######################################################################
-! sx_sigma: exchange term of the sigma vectors, S(:,i,v) -= c K[Xt](:,i)
-!######################################################################
-  subroutine sx_sigma(nvec, Xt, S)
-
-    integer(is), intent(in) :: nvec
-    real(dp), intent(in)    :: Xt(nvirb,nocca,nvec)
-    real(dp), intent(inout) :: S(nvirb,nocca,nvec)
-    real(dp)                :: t0
-
-    t0 = wall_time()
-    call sx_add_kx(nvec, -chf, Xt, S)
-    time_exch = time_exch + wall_time() - t0
-
-  end subroutine sx_sigma
-
-!######################################################################
 ! sx_twoe: two-electron part of the Z-vector operator on (nvirb,nocca,
 ! 2,nvec) weighted rotation vectors, as zvec_twoe:
 !   Ghp(i,a,s,v) = J[Z^a + Z^b + transposes] - cx K[Z^s + transpose]

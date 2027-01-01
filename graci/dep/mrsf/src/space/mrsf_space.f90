@@ -114,6 +114,7 @@ contains
     nocca_act = nocca - nfc
     nC_act    = nC - nfc
     allocate(hact(nocca_act), cact(max(nC_act,1)))
+    if (nset > 0 .and. nC == 0) call mrsf_error('CV-MRSF-TDDFT needs doubly occupied MOs')
     k = 0
     do i = 1, nocca
        if (.not. frozen_hole(i)) then
@@ -141,6 +142,8 @@ contains
        call col_set(j, m, i)
        do a = 1, nvirb
           slot_irrep(a + nvirb*(j-1)) = ieor(mosym(Pmap(a)), mosym(Hmap(i)))
+          ! S and T: pair states of the symmetry Gamma(O1) x Gamma(O2)
+          if (m > 2) slot_irrep(a + nvirb*(j-1)) = ieor(ref_irrep, slot_irrep(a + nvirb*(j-1)))
        enddo
     enddo
     nirrep = 1
@@ -170,6 +173,8 @@ contains
     endif
     if (i <= nC) then
        if (frozen_hole(i)) masked = .true.
+       ! singlets with the C -> V sets: these slots are not independent
+       if (nset > 0 .and. mult == 1 .and. a > 2) masked = .true.
     endif
     if (a == 2 .and. i == nC+2) masked = .true.
     if (mult == 3) then
@@ -275,6 +280,7 @@ contains
     endif
     if (ncol > nocca) then
        S(1:2,nocca+1:ncol,:) = 0.0_dp
+       if (mult == 1) S(3:nvirb,1:nC,:) = 0.0_dp
     endif
     if (nfc > 0) then
        do i = 1, nC

@@ -13,8 +13,9 @@
 ! [x | y_1 .. y_nset], ncol = nocca + nset*nC: x the MRSF amplitudes,
 ! y_m(a,i), a in P (SOMO rows masked), i in C, further amplitudes of the
 ! excitations C -> V; xdim_tot = nvirb*ncol (xdim = nvirb*nocca is the
-! MRSF part). MRSF-TDDFT has nset = 0. col_set gives the set and the
-! core orbital of a column.
+! MRSF part). nset = 0: MRSF-TDDFT, nset = 4: CV-MRSF-TDDFT (the sets G,
+! D, S, T, see mrsf_cv). col_set gives the set and the core orbital of a
+! column.
 !**********************************************************************
 module mrsf_global
 
@@ -64,6 +65,7 @@ module mrsf_global
   logical, allocatable     :: frozen_hole(:)     ! (nocca) hole excluded from the response
   integer(is), allocatable :: hact(:), cact(:)   ! active hole / core local indices
   real(dp), allocatable    :: FaHH(:,:), FbPP(:,:)
+  real(dp), allocatable    :: FbarMO(:,:), FbetaVC(:,:)   ! (Fa+Fb)/2, all MOs; Fb(a,i) (nset > 0)
 
   ! three-index integrals
   real(dp), allocatable    :: Bvv(:,:,:)      ! (nvirb,nvirb,nplane|naux)
@@ -86,7 +88,7 @@ module mrsf_global
   real(dp), allocatable    :: diag0(:,:)      ! (nvirb,nocca)
 
   ! work arrays
-  real(dp), allocatable    :: Twork(:,:,:,:)  ! (nvirb,nQ,ncol,nvmax)
+  real(dp), allocatable    :: Twork(:,:,:,:)  ! (nvirb,nQ,nocca,nvmax)
   real(dp), allocatable    :: plane_scr(:,:)  ! (nvirb,nvirb)
   real(dp), allocatable    :: Boo_scr(:,:,:)  ! (nQ,nocca,nocca)
   integer(is)              :: nvmax = 0

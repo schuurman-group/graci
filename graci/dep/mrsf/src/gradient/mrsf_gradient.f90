@@ -21,7 +21,7 @@ module mrsf_gradient
   use mrsf_global
   use mrsf_io
   use mrsf_space
-  use mrsf_sigma_mod, only: ensure_work, plane_apply, exchange_contract
+  use mrsf_kernels, only: ensure_work, plane_apply, exchange_contract, coulomb_pp
   use mrsf_etensor, only: etensor_kx, etensor_ready, etensor_nfc
   use mrsf_sblocks, only: sb_ready
   use mrsf_sexch, only: sx_add_kx
@@ -379,7 +379,6 @@ contains
     real(dp), intent(in)    :: jq(naux,nvec)
     real(dp), intent(out)   :: JHH(nocca,nocca,nvec), JHP(nocca,nvirb,nvec), &
                                JPP(nvirb,nvirb,nvec)
-    integer(is) :: v, k, a, b, Q
 
     if (sb_ready) then
        call sg_jblocks(nvec, jq, JHH, JHP, JPP)
@@ -389,46 +388,7 @@ contains
          jq, naux, 0.0_dp, JHH, nocca*nocca)
     call dgemm('N','N', nocca*nvirb, nvec, naux, 1.0_dp, Bhp, nocca*nvirb, &
          jq, naux, 0.0_dp, JHP, nocca*nvirb)
-    if (vv_full) then
-       call dgemm('N','N', nvirb*nvirb, nvec, naux, 1.0_dp, Bvv, nvirb*nvirb, &
-            jq, naux, 0.0_dp, JPP, nvirb*nvirb)
-    else
-       ! paired planes: plane k holds B^{2k-1} (lower triangle, incl. the
-       ! diagonal) and B^{2k} (strict upper triangle). Two dgemms over the
-       ! planes give T1(a,b) = sum_k Bvv(a,b,k) jq(2k-1) and
-       ! T2(a,b) = sum_k Bvv(a,b,k) jq(2k); for a > b the lower element of
-       ! J is T1(a,b) + T2(b,a).
-       block
-         real(dp), allocatable :: jodd(:,:), jeven(:,:), T1(:,:,:), T2(:,:,:)
-         allocate(jodd(nplane,nvec), jeven(nplane,nvec), source=0.0_dp)
-         allocate(T1(nvirb,nvirb,nvec), T2(nvirb,nvirb,nvec))
-         do k = 1, nplane
-            jodd(k,:) = jq(2*k-1,:)
-            if (2*k <= naux) jeven(k,:) = jq(2*k,:)
-         enddo
-         call dgemm('N','N', nvirb*nvirb, nvec, nplane, 1.0_dp, Bvv, nvirb*nvirb, &
-              jodd, nplane, 0.0_dp, T1, nvirb*nvirb)
-         call dgemm('N','N', nvirb*nvirb, nvec, nplane, 1.0_dp, Bvv, nvirb*nvirb, &
-              jeven, nplane, 0.0_dp, T2, nvirb*nvirb)
-         do v = 1, nvec
-            !$omp parallel do private(a)
-            do b = 1, nvirb
-               do a = b+1, nvirb
-                  JPP(a,b,v) = T1(a,b,v) + T2(b,a,v)
-                  JPP(b,a,v) = JPP(a,b,v)
-               enddo
-            enddo
-            !$omp end parallel do
-            do a = 1, nvirb
-               JPP(a,a,v) = 0.0_dp
-               do Q = 1, naux
-                  JPP(a,a,v) = JPP(a,a,v) + Dall(Q,Pmap(a))*jq(Q,v)
-               enddo
-            enddo
-         enddo
-         deallocate(jodd, jeven, T1, T2)
-       end block
-    endif
+    call coulomb_pp(nvec, jq, JPP)
 
   end subroutine jblocks
 

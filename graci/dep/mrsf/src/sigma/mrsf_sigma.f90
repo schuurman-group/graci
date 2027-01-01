@@ -1,6 +1,7 @@
 !**********************************************************************
 ! mrsf_sigma: the MRSF-TDDFT (TDA) sigma vector
 !   sigma = U^T [ Fb X~ - X~ Fa - c (ij|ab) X~ ] + pairing(x)
+! sessions with the C -> V sets: CV-MRSF-TDDFT, see mrsf_cv
 !**********************************************************************
 module mrsf_sigma_mod
 
@@ -8,32 +9,12 @@ module mrsf_sigma_mod
   use mrsf_global
   use mrsf_io
   use mrsf_space
-  use mrsf_etensor
-  use mrsf_sblocks, only: sb_ready
-  use mrsf_sexch, only: sx_sigma
+  use mrsf_kernels
+  use mrsf_cv, only: cv_sigma, cv_diagonal
 
   implicit none
 
 contains
-
-!######################################################################
-! ensure_work: work arrays for a batch of nvec vectors
-!######################################################################
-  subroutine ensure_work(nvec)
-
-    integer(is), intent(in) :: nvec
-
-    if (nvec > nvmax) then
-       if (allocated(Twork)) deallocate(Twork)
-       nvmax = nvec
-       allocate(Twork(nvirb,nQ,nocca,nvmax), source=0.0_dp)
-    endif
-    if (store_sp) then
-       if (.not. allocated(plane_scr)) allocate(plane_scr(nvirb,nvirb))
-       if (.not. allocated(Boo_scr)) allocate(Boo_scr(nQ,nocca,nocca))
-    endif
-
-  end subroutine ensure_work
 
 !######################################################################
 ! sigma_batch: A x for nvec compressed vectors of one (mult, irrep)
@@ -49,7 +30,12 @@ contains
     if (.not. ints_loaded) call mrsf_error('integrals not loaded')
 
     t0 = wall_time()
-    call sigma_core(nvec, mult, x, ax)
+    if (nset == 0) then
+       call sigma_core(nvec, mult, x, ax)
+    else
+       call cv_sigma(nvec, mult, irrep, x, ax)
+       call pairing_terms(mult, nvec, x, ax)
+    endif
     call apply_mask(mult, irrep, nvec, ax)
     time_sigma = time_sigma + wall_time() - t0
     nsigma_calls = nsigma_calls + 1
@@ -80,15 +66,8 @@ contains
             1.0_dp, S(1,1,v), nvirb)
     enddo
 
-    ! exchange term: S -= c (ij|ab) X~, from the explicit tensor or the DF
-    ! plane sweep; one routine for the integrals in symmetry blocks
-    if (sb_ready) then
-       call sx_sigma(nvec, Xt, S)
-    else if (use_etensor .and. etensor_ready) then
-       call etensor_contract(nvec, -chf, Xt, S)
-    else
-       call exchange_contract(nvec, -chf, Xt, S)
-    endif
+    ! exchange term: S -= c (ij|ab) X~
+    call exchange_add(nvec, -chf, Xt, S)
 
     ! fold back to the compressed representation
     call fold(mult, nvec, S)
@@ -99,125 +78,6 @@ contains
     deallocate(Xt)
 
   end subroutine sigma_core
-
-!######################################################################
-! exchange_contract: S(a,i,v) += scale sum_{jb} (ij|ab) Z(b,j,v) for
-! nvec matrices on P x H (the sigma vectors and the gradient).
-! Paired-plane path: per plane two dsymm calls into T(nvirb,nQ,nocca,
-! nvec) for all columns of the batch, then per matrix one dgemm with the
-! Q-blocked hole-hole integrals.
-!######################################################################
-  subroutine exchange_contract(nvec, scale, Z, S)
-
-    integer(is), intent(in) :: nvec
-    real(dp), intent(in)    :: scale
-    real(dp), intent(in)    :: Z(nvirb,nocca,nvec)
-    real(dp), intent(inout) :: S(nvirb,nocca,nvec)
-
-    integer(is)           :: blk, Q0, Ql, Q, kk, k, v, ldT, ncols
-    real(dp), allocatable :: dd(:)
-    real(dp)              :: t0
-
-    t0 = wall_time()
-    call ensure_work(nvec)
-    allocate(dd(nvirb))
-    ldT   = nvirb * nQ
-    ncols = nocca * nvec
-
-    do blk = 1, nblk
-       Q0 = (blk-1)*nQ
-
-       ! step 1: T(a,Q,j,v) = sum_b B^Q_ab Z(b,j,v)
-       if (vv_full) then
-          do Ql = 1, nQ
-             Q = Q0 + Ql
-             if (Q > naux) exit
-             if (store_sp) then
-                plane_scr = real(Bvv_sp(:,:,Q), dp)
-                call dgemm('N','N', nvirb, ncols, nvirb, 1.0_dp, plane_scr, nvirb, &
-                     Z, nvirb, 0.0_dp, Twork(1,Ql,1,1), ldT)
-             else
-                call dgemm('N','N', nvirb, ncols, nvirb, 1.0_dp, Bvv(1,1,Q), nvirb, &
-                     Z, nvirb, 0.0_dp, Twork(1,Ql,1,1), ldT)
-             endif
-          enddo
-       else
-          do kk = 1, npblk
-             k = (blk-1)*npblk + kk
-             if (k > nplane) exit
-             Q  = 2*k - 1
-             Ql = 2*kk - 1
-             if (store_sp) then
-                plane_scr = real(Bvv_sp(:,:,k), dp)
-                call plane_apply(ncols, plane_scr, Z, Q, Ql, ldT, dd)
-             else
-                call plane_apply(ncols, Bvv(1,1,k), Z, Q, Ql, ldT, dd)
-             endif
-          enddo
-       endif
-
-       ! step 2: S(a,i,v) += scale sum_{Q,j} T(a,Q,j,v) B^Q_ij
-       if (store_sp) Boo_scr = real(Boo_sp(:,:,:,blk), dp)
-       do v = 1, nvec
-          if (store_sp) then
-             call dgemm('N','N', nvirb, nocca, nQ*nocca, scale, Twork(1,1,1,v), nvirb, &
-                  Boo_scr, nQ*nocca, 1.0_dp, S(1,1,v), nvirb)
-          else
-             call dgemm('N','N', nvirb, nocca, nQ*nocca, scale, Twork(1,1,1,v), nvirb, &
-                  Boo(1,1,1,blk), nQ*nocca, 1.0_dp, S(1,1,v), nvirb)
-          endif
-       enddo
-    enddo
-
-    deallocate(dd)
-    time_exch = time_exch + wall_time() - t0
-
-  end subroutine exchange_contract
-
-!######################################################################
-! plane_apply: the two dsymm calls (lower -> Q, upper -> Q+1) for one
-! paired plane on ncols columns Xt(nvirb,ncols), plus the diagonal
-! correction of the upper plane
-!######################################################################
-  subroutine plane_apply(ncols, plane, Xt, Q, Ql, ldT, dd)
-
-    integer(is), intent(in) :: ncols, Q, Ql, ldT
-    real(dp), intent(in)    :: plane(nvirb,nvirb)
-    real(dp), intent(in)    :: Xt(nvirb,ncols)
-    real(dp), intent(inout) :: dd(nvirb)
-    integer(is)             :: a
-
-    call dsymm('L','L', nvirb, ncols, 1.0_dp, plane, nvirb, Xt, nvirb, &
-         0.0_dp, Twork(1,Ql,1,1), ldT)
-
-    if (Q + 1 <= naux) then
-       call dsymm('L','U', nvirb, ncols, 1.0_dp, plane, nvirb, Xt, nvirb, &
-            0.0_dp, Twork(1,Ql+1,1,1), ldT)
-       do a = 1, nvirb
-          dd(a) = Dall(Q+1,Pmap(a)) - Dall(Q,Pmap(a))
-       enddo
-       call diag_correct(nvirb, nQ, ncols, Twork, Ql+1, dd, Xt)
-    endif
-
-  end subroutine plane_apply
-
-!######################################################################
-! diag_correct: T(:,Ql,c) += dd * Xt(:,c) for all columns c
-!######################################################################
-  subroutine diag_correct(n1, n2, ncols, T, Ql, dd, Xt)
-
-    integer(is), intent(in) :: n1, n2, ncols, Ql
-    real(dp), intent(inout) :: T(n1,n2,ncols)
-    real(dp), intent(in)    :: dd(n1), Xt(n1,ncols)
-    integer(is)             :: c
-
-    !$omp parallel do private(c)
-    do c = 1, ncols
-       T(:,Ql,c) = T(:,Ql,c) + dd(:) * Xt(:,c)
-    enddo
-    !$omp end parallel do
-
-  end subroutine diag_correct
 
 !######################################################################
 ! pairing_terms: spin-pairing couplings between the CO and OV
@@ -294,7 +154,7 @@ contains
     integer(is), intent(in) :: mult
     real(dp), intent(out)   :: d(nvirb,ncol)
     real(dp)                :: s, kc, ko
-    integer(is)             :: i, a, hO1, hO2
+    integer(is)             :: i, a, m, hO1, hO2
 
     if (.not. ints_loaded) call mrsf_error('integrals not loaded')
 
@@ -324,11 +184,17 @@ contains
        d(2,hO1) = 1.0e20_dp
     endif
 
+    ! C -> V sets
+    if (nset > 0) call cv_diagonal(mult, d)
+
     ! frozen-core slots
     if (nfc > 0) then
        do i = 1, nC
           if (frozen_hole(i)) then
              d(:,i) = 1.0e20_dp
+             do m = 1, nset
+                d(:,nocca+(m-1)*nC+i) = 1.0e20_dp
+             enddo
           endif
        enddo
     endif

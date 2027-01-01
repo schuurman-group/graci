@@ -142,7 +142,6 @@ contains
 ! load_df_reuse: exchange-mode selection and the reuse of the loaded
 ! integrals when the key (file, stamp, precision, storage, orbital
 ! classes) is unchanged: only the Fock-dependent diagonal is rebuilt
-! (and the CV block loaded if newly needed)
 !######################################################################
   function load_df_reuse(fname, prec, vvstore, stamp, budget_bytes) result(reused)
 
@@ -174,7 +173,6 @@ contains
     if (ints_loaded .and. ints_match(fname, prec, vvstore, stamp)) then
        if (verbose) write(6,'(/,2x,a)') 'MRSF integrals already loaded: reusing them'
        call build_diag0()
-       if (nset > 0 .and. .not. allocated(Bcv)) call load_bcv_pass(fname)
        if (use_etensor) then
           if (.not. etensor_ready .or. etensor_nfc /= nfc) call etensor_build()
        else if (etensor_ready) then
@@ -286,10 +284,10 @@ contains
     if (n_ij /= nmo*(nmo+1)/2) &
          call mrsf_error('integral pair dimension does not match nmo')
 
-    ! block structure (the T buffer holds ncol columns per vector)
+    ! block structure (T buffer of nv_est = nv_sweep matrices, mrsf_kernels)
     nplane = (naux + 1) / 2
     nv_est = 16
-    rq = budget_bytes / (8.0_dp * real(nvirb,dp) * real(ncol,dp) * real(nv_est,dp))
+    rq = budget_bytes / (8.0_dp * real(nvirb,dp) * real(nocca,dp) * real(nv_est,dp))
     if (rq > real(naux + 2, dp)) then
        nQ = naux + mod(naux, 2_is)
     else
@@ -391,10 +389,7 @@ contains
     if (nmo /= loaded_nmo) return
     if (.not. allocated(loaded_occ)) return
     if (maxval(abs(occ - loaded_occ)) > 1.0e-6_dp) return
-    ! the T buffer / Q-blocking was sized for the loaded column count
-    if (nset > 0 .and. nQ < naux) then
-       if (8.0_dp*real(nvirb,dp)*real(nQ,dp)*real(ncol,dp)*16.0_dp > 1.5_dp*mem_budget) return
-    endif
+    if (nset > 0 .and. trim(prec) /= 'blocks' .and. .not. allocated(Bcv)) return
     same = .true.
 
   end function ints_match
@@ -498,75 +493,6 @@ contains
     !$omp end parallel do
 
   end subroutine scatter_record
-
-!######################################################################
-! load_bcv_pass: second streaming pass over the file collecting only
-! the particle-core block (integrals already resident from a
-! section without C -> V sets)
-!######################################################################
-  subroutine load_bcv_pass(fname)
-
-    character(len=*), intent(in) :: fname
-
-    integer(is)           :: unit, dims(2), nrec, cpr, irec, c0, c1, ncol1
-    integer(is)           :: n_ij, p, q, ij, jc, a, b, i, j
-    integer(is), allocatable :: ptab(:), qtab(:)
-    real(dp), allocatable :: buf(:,:)
-    logical               :: exists
-    real(dp)              :: t0
-
-    t0 = wall_time()
-    if (.not. ints_loaded) call mrsf_error('load_bcv_pass: integrals not loaded')
-    if (store_sp) call mrsf_error('the C -> V sets require double-precision integrals')
-    inquire(file=trim(fname), exist=exists)
-    if (.not. exists) call mrsf_error('integral file not found: '//trim(fname))
-
-    if (allocated(Bcv)) deallocate(Bcv)
-    allocate(Bcv(nvirb,max(nC,1_is),naux), source=0.0_dp)
-
-    n_ij = nmo*(nmo+1)/2
-    allocate(ptab(n_ij), qtab(n_ij))
-    ij = 0
-    do p = 1, nmo
-       do q = 1, p
-          ij = ij + 1
-          ptab(ij) = p
-          qtab(ij) = q
-       enddo
-    enddo
-
-    call freeunit(unit)
-    open(unit, file=trim(fname), form='unformatted', status='old')
-    read(unit) dims(1)
-    read(unit) dims(2)
-    if (dims(1) /= naux .or. dims(2) /= n_ij) then
-       close(unit)
-       call mrsf_error('load_bcv_pass: integral file does not match the loaded integrals')
-    endif
-    read(unit) nrec
-    read(unit) cpr
-    allocate(buf(naux,cpr))
-    do irec = 1, nrec
-       c0    = (irec-1)*cpr + 1
-       c1    = min(irec*cpr, n_ij)
-       ncol1 = c1 - c0 + 1
-       read(unit) buf(1:naux, 1:ncol1)
-       !$omp parallel do private(ij, p, q, a, b, i, j)
-       do jc = 1, ncol1
-          ij = c0 + jc - 1
-          p = ptab(ij); q = qtab(ij)
-          a = Pinv(p); j = Hinv(q)
-          if (a > 0 .and. j > 0 .and. j <= nC) Bcv(a,j,:) = buf(:,jc)
-          b = Pinv(q); i = Hinv(p)
-          if (b > 0 .and. i > 0 .and. i <= nC) Bcv(b,i,:) = buf(:,jc)
-       enddo
-       !$omp end parallel do
-    enddo
-    close(unit)
-    deallocate(buf, ptab, qtab)
-    if (verbose) write(6,'(2x,a,f10.2,a)') 'particle-core block loaded in ', wall_time() - t0, ' s'
-
-  end subroutine load_bcv_pass
 
 !######################################################################
 ! somo_index: 1 for O1, 2 for O2, 0 otherwise

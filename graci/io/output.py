@@ -395,13 +395,13 @@ def print_dftmrci_header(label):
     return
 
 #
-def print_mrsftddft_header(label):
+def print_mrsftddft_header(label, method):
     global file_names
 
     LLEN = 76
     
     with output_file(file_names['out_file'], 'a+') as outfile:
-        title = 'MRSF-TDDFT computation, label = '+str(label)
+        title = method+' computation, label = '+str(label)
         lpad = int(0.5*(max(0,LLEN-len(title))))
         pstr = str('*'.ljust(lpad)+title)
         pstr = pstr.ljust(LLEN-1)+'*'
@@ -427,13 +427,14 @@ def print_mrsftddft_states(ci_method):
     e0       = ci_method.energies[0] if n_tot > 0 else e_ref
 
     with output_file(file_names['out_file'], 'a+') as outfile:
-        outfile.write('\n MRSF-TDDFT '+mult_lbl+' states\n')
+        cv = ci_method.variant == 'cv-mrsf'
+        outfile.write('\n '+ci_method.method_name()+' '+mult_lbl+' states\n')
         outfile.write(' -------------------------------\n')
         outfile.write(' Reference (ROKS triplet) energy: '
                       +'{:16.10f}'.format(e_ref)+' Ha\n')
         outfile.write(' HF exchange fraction: {:8.4f}'.format(ci_method.chf_eff)
-                      +', spin-pair couplings: '
-                      +', '.join('{:6.4f}'.format(x) for x in ci_method.spc_eff)
+                      +('' if cv else ', spin-pair couplings: '
+                        +', '.join('{:6.4f}'.format(x) for x in ci_method.spc_eff))
                       +'\n')
         outfile.write(' Response space: nocc(alpha) = '+str(ci_method.nocca)
                       +', nvirt(beta) = '+str(ci_method.nvirb)
@@ -450,8 +451,13 @@ def print_mrsftddft_states(ci_method):
                           +str(niter)+' Davidson iterations'
                           +('' if iconv == 1 else ' (NOT CONVERGED)')+'\n')
 
+        if cv:
+            hmap = ci_method.orbital_classes()[0]
+            outfile.write(' SOMOs: '+', '.join('O{:d} = {:d}({})'.format(k+1, p+1, irrlbl[ci_method.mosym[p]])
+                                                for k, p in enumerate(hmap[-2:]))+'\n')
         outfile.write('\n State  Sym      Energy (Ha)    dE_ref (eV)'
-                      '   dE_0 (eV)   Dominant amplitudes\n')
+                      '   dE_0 (eV)'+('    C->V' if cv else '')
+                      +'   Dominant amplitudes\n')
         for i in range(n_tot):
             irr, st = ci_method.state_sym(i)
             e   = ci_method.energies[i]
@@ -460,11 +466,12 @@ def print_mrsftddft_states(ci_method):
                 ampstr = ''
             else:
                 ampstr = '  '.join('{:7.4f} {}'.format(c, l) for c, l in amp[:3])
-            outfile.write(' {:4d}  {:4s} {:16.10f} {:12.4f} {:12.4f}   {}\n'.format(
+            outfile.write(' {:4d}  {:4s} {:16.10f} {:12.4f} {:12.4f}{}   {}\n'.format(
                 i+1, str(irrlbl[irr]), e, (e-e_ref)*constants.au2ev,
-                (e-e0)*constants.au2ev, ampstr))
+                (e-e0)*constants.au2ev,
+                '{:8.3f}'.format(ci_method.cv_weight(i)) if cv else '', ampstr))
             for c, l in amp[3:]:
-                outfile.write(' '*55+'{:7.4f} {}\n'.format(c, l))
+                outfile.write(' '*(63 if cv else 55)+'{:7.4f} {}\n'.format(c, l))
         outfile.flush()
 
     return

@@ -18,6 +18,7 @@ module mrsf_interface
   use mrsf_overlap, only: time_ovl, novl_calls
   use mrsf_sblocks, only: sb_ready
   use mrsf_sexch, only: sx_tensor
+  use mrsf_cv, only: cv_ready, cv_free
 
   implicit none
 
@@ -35,6 +36,19 @@ contains
     nfc_req = nfc1
 
   end subroutine mrsf_set_frozen_core
+
+!######################################################################
+! mrsf_set_variant: 0 MRSF-TDDFT, 1 CV-MRSF-TDDFT (must precede
+! mrsf_initialise)
+!######################################################################
+  subroutine mrsf_set_variant(ivar1) bind(c, name='mrsf_set_variant')
+
+    integer(is), intent(in) :: ivar1
+
+    if (ivar1 /= 0 .and. ivar1 /= 1) call mrsf_error('mrsf_set_variant: 0 or 1 expected')
+    nset = merge(4_is, 0_is, ivar1 == 1)
+
+  end subroutine mrsf_set_variant
 
 !######################################################################
 ! mrsf_set_exchange: 0 auto (explicit tensor when it fits mem_budget),
@@ -98,6 +112,20 @@ contains
           FbPP(a,b) = fb1(Pmap(a),Pmap(b))
        enddo
     enddo
+    if (nset > 0) then
+       ! the invariance needs the exchange fraction of the functional in
+       ! all exchange-type terms
+       if (maxval(abs(spc - chf)) > 1.0e-10_dp) &
+            call mrsf_error('CV-MRSF-TDDFT: the spin-pair couplings must equal the exchange fraction')
+       allocate(FbarMO(nmo,nmo), FbetaVC(nV,nC))
+       FbarMO = 0.5_dp*(fa1 + fb1)
+       do i = 1, nC
+          do a = 1, nV
+             FbetaVC(a,i) = fb1(Pmap(2+a),Hmap(i))
+          enddo
+       enddo
+    endif
+    cv_ready = .false.
 
     ! the work buffer is laid out for the current column count
     if (allocated(Twork)) deallocate(Twork)
@@ -108,7 +136,7 @@ contains
     if (verbose) then
        write(6,'(/,2x,a)') 'MRSF-TDDFT library initialised'
        write(6,'(2x,a,i0,a,i0,a,i0,a,i0)') 'nmo = ', nmo, ', nC = ', nC, &
-            ', nV = ', nV, ', xdim = ', xdim
+            ', nV = ', nV, ', xdim = ', xdim_tot
        write(6,'(2x,a,i0,a,i0)') 'SOMOs (MO indices): ', iO1, ', ', iO2
        write(6,'(2x,a,f8.4)') 'HF exchange fraction: ', chf
        if (nfc > 0) write(6,'(2x,a,i0,a,i0,a)') 'frozen core: ', nfc, &
@@ -366,6 +394,7 @@ contains
     if (allocated(slot_irrep)) deallocate(slot_irrep)
     if (allocated(FaHH)) deallocate(FaHH)
     if (allocated(FbPP)) deallocate(FbPP)
+    if (allocated(FbarMO)) deallocate(FbarMO, FbetaVC)
     if (allocated(frozen_hole)) deallocate(frozen_hole)
     if (allocated(hact)) deallocate(hact)
     if (allocated(cact)) deallocate(cact)
@@ -379,6 +408,7 @@ contains
     call report_timings()
     call grad_free()
     call free_ints()
+    call cv_free()
     call free_orbital_data()
     nset = 0
     nfc_req = 0

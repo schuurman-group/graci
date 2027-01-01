@@ -178,6 +178,7 @@ def ensure_stable(ci, mo_ints):
     for rnd in range(1, MAX_ROUNDS + 1):
         fock_mo = np.array([ci.mos.T @ scf.fock_ao[0] @ ci.mos,
                             ci.mos.T @ scf.fock_ao[1] @ ci.mos])
+        mrsf_init.set_variant('mrsf')
         mrsf_init.set_frozen_core(0)
         mrsf_init.init(ci, fock_mo)
         mrsf_init.set_exchange(getattr(ci, 'exchange', 'auto'))
