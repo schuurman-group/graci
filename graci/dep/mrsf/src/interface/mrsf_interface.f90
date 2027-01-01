@@ -18,7 +18,8 @@ module mrsf_interface
   use mrsf_overlap, only: time_ovl, novl_calls
   use mrsf_sblocks, only: sb_ready
   use mrsf_sexch, only: sx_tensor
-  use mrsf_cv, only: cv_ready, cv_free
+  use mrsf_cvsets, only: mset
+  use mrsf_cv
 
   implicit none
 
@@ -49,6 +50,31 @@ contains
     nset = merge(4_is, 0_is, ivar1 == 1)
 
   end subroutine mrsf_set_variant
+
+!######################################################################
+! mrsf_cv_tables: the coupling tables of the CV-MRSF sets for one
+! manifold (see mrsf_cv); nk1 = 4 or 5 sets
+!######################################################################
+  subroutine mrsf_cv_tables(mult1, nk1, theta1, ta1, tb1, to1, fp1, wco1, wov1, vj1, vk1, ck1) &
+       bind(c, name='mrsf_cv_tables')
+
+    integer(is), intent(in)  :: mult1
+    integer(is), intent(out) :: nk1
+    real(dp), intent(out)    :: theta1(mset), ta1(2,2,mset), tb1(2,2,mset), to1(2,2,3,mset), fp1(3,mset)
+    real(dp), intent(out)    :: wco1(3,2,2,mset), wov1(3,2,2,mset)
+    real(dp), intent(out)    :: vj1(3,mset,mset), vk1(2,2,mset,mset), ck1(2,2,mset,mset)
+
+    call cv_tables(mult1)
+    ! the small terms have to be made again for the other manifold
+    if (mult1 /= cv_mult) cv_ready = .false.
+    nk1 = nk
+    theta1 = 0.0_dp
+    theta1(mt0:mt1) = 1.0_dp
+    ta1 = ta; tb1 = tb; to1 = to; fp1 = tfp
+    wco1 = wco; wov1 = wov
+    vj1 = tvj; vk1 = tvk; ck1 = tck
+
+  end subroutine mrsf_cv_tables
 
 !######################################################################
 ! mrsf_set_exchange: 0 auto (explicit tensor when it fits mem_budget),

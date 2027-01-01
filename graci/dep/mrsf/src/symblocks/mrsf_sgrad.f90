@@ -343,58 +343,75 @@ contains
 
 !######################################################################
 ! sg_state: per-state exchange-channel quantities (grad_state)
-!   T = B_PP X, Y = X B_HH (kept for all Q), S = B_HP X, U = X^T T
+!   T = B_PP X, Y = X B_HH (kept for all Q), S = B_HP X, U = sum X^T T
+! The matrices X_m of the nset sets are split into their symmetries; the
+! list of all these parts (set pm, symmetry psym) is the outer loop
 !######################################################################
-  subroutine sg_state(cx, dqf, Xt, LaH, LaP, LbH, LbP, Ghh, Fhp, Yf, Sq, gpp, KbT_HP, KbT_HH, jT)
+  subroutine sg_state(nset, cx, dqf, Xt, LaH, LaP, LbH, LbP, Ghh, Fhp, Yf, Sq, gpp, KT_HP, KT_HH, jC, jO)
 
-    real(dp), intent(in)  :: cx, dqf(naux), Xt(nvirb,nocca)
+    integer(is), intent(in) :: nset
+    real(dp), intent(in)  :: cx, dqf(naux), Xt(nvirb,nocca,nset)
     real(dp), intent(out) :: LaH(nocca,nocca), LaP(nvirb,nocca), LbH(nocca,nvirb), LbP(nvirb,nvirb)
     real(dp), intent(out) :: Ghh(nocca,nocca,naux), Fhp(nocca,nvirb,naux), &
-                             Yf(nvirb,nocca,naux), Sq(nocca,nocca,naux), gpp(naux,naux)
-    real(dp), intent(out) :: KbT_HP(nocca,nvirb), KbT_HH(nocca,nocca), jT(naux)
+                             Yf(nvirb,nocca,naux,nset), Sq(nocca,nocca,naux,nset), gpp(naux,naux)
+    real(dp), intent(out) :: KT_HP(nocca,nvirb,2), KT_HH(nocca,nocca,2), jC(naux,nset,nset), &
+                             jO(naux,2,2,nset)
 
-    type(phset_t)         :: x
-    type(sarr_t)          :: tc(8,8), yc(8,8)          ! (G, symmetry of the part of X)
-    real(dp), allocatable :: buf(:,:), sm(:), U(:,:), S(:,:)
-    integer(is) :: na, la(8), t1, t2, S1, S2, L1, L2, l, q, GG, G2, ki, kj, kl, g, h, me, nthr
-    integer(is) :: o1, o2, o3, o4, o5, o6, ntot, i, j, a, k, o
-    logical     :: au(8,8), as(8,8)
+    type(phset_t)         :: x(nset)
+    type(sarr_t)          :: tc(8,8*nset), yc(8,8*nset)          ! (G, part)
+    integer(is)           :: pm(8*nset), psym(8*nset)
+    real(dp), allocatable :: buf(:,:), sm(:), U(:,:), S(:,:,:), jT(:)
+    integer(is) :: np, na, la(8), p1, p2, S1, S2, L1, L2, l, q, GG, G2, ki, kj, kl, g, h, me, nthr
+    integer(is) :: o1, o2, o3, o4, o5, o6, o7, o8, ntot, i, j, a, k, o, m, n, ix, iy, jx, jy, oT, oX
+    logical     :: au(8,8), as(8,8,nset)
     real(dp)    :: f
     real(dp), external :: ddot
 
-    call ph_pack(1_is, nocca, nocca, Xt, x)
-    call active_parts(x, na, la)
-    do t1 = 1, na
+    np = 0
+    do m = 1, nset
+       call ph_pack(1_is, nocca, nocca, Xt(1,1,m), x(m))
+       call active_parts(x(m), na, la)
+       do k = 1, na
+          np = np + 1
+          pm(np) = m
+          psym(np) = la(k)
+       enddo
+    enddo
+    do p1 = 1, np
        do GG = 1, nir
-          L1 = smul(GG, la(t1))
-          allocate(tc(GG,la(t1))%B(max(nph(L1),1),max(nqi(GG),1)), yc(GG,la(t1))%B(max(nph(L1),1),max(nqi(GG),1)))
+          L1 = smul(GG, psym(p1))
+          allocate(tc(GG,p1)%B(max(nph(L1),1),max(nqi(GG),1)), yc(GG,p1)%B(max(nph(L1),1),max(nqi(GG),1)))
        enddo
     enddo
 
-    ! accumulators in the sorted order: LaH, LaP, LbH, LbP, KHP, KHH
+    ! accumulators in the sorted order: LaH, LaP, LbH, LbP, and for all
+    ! and for the SOMO columns KHP, KHH
     o1 = 0; o2 = o1 + nocca**2; o3 = o2 + nvirb*nocca; o4 = o3 + nocca*nvirb
-    o5 = o4 + nvirb**2; o6 = o5 + nocca*nvirb; ntot = o6 + nocca**2
+    o5 = o4 + nvirb**2; o6 = o5 + nocca*nvirb; o7 = o6 + nocca**2; o8 = o7 + nocca*nvirb
+    ntot = o8 + nocca**2
     nthr = threads()
     allocate(buf(ntot,nthr), sm(ntot))
-    jT = 0.0_dp
+    jC = 0.0_dp; jO = 0.0_dp
 
-    !$omp parallel private(U, S, t1, t2, S1, S2, L1, L2, l, q, GG, ki, kj, kl, g, h, me, i, j, a, k, o, au, as)
+    !$omp parallel private(U, S, p1, p2, S1, S2, L1, L2, l, q, GG, ki, kj, kl, g, h, me, i, j, a, k, o, &
+    !$omp&                 m, n, ix, iy, jx, jy, oT, oX, au, as)
     call blas_sequential()
     me = 1
     !$ me = omp_get_thread_num() + 1
     buf(:,me) = 0.0_dp
-    allocate(U(nocca,nocca), S(nocca,nocca))
+    allocate(U(nocca,nocca), S(nocca,nocca,nset))
     !$omp do schedule(dynamic,4)
     do l = 1, naux
        GG = qirr(l)
        q = l - q0(GG)
        U = 0.0_dp; S = 0.0_dp
        au = .false.; as = .false.
-       do t1 = 1, na
-          S1 = la(t1)
+       do p1 = 1, np
+          m  = pm(p1)
+          S1 = psym(p1)
           L1 = smul(GG, S1)
-          tc(GG,S1)%B(:,q) = 0.0_dp
-          yc(GG,S1)%B(:,q) = 0.0_dp
+          tc(GG,p1)%B(:,q) = 0.0_dp
+          yc(GG,p1)%B(:,q) = 0.0_dp
           do kj = 1, nir
              if (nhi(kj) == 0) cycle
              g  = smul(kj, L1)
@@ -405,38 +422,64 @@ contains
              if (npi(g) > 0 .and. npi(h) > 0) then
                 if (g >= h) then
                    call dgemm('N','N', npi(g), nhi(kj), npi(h), 1.0_dp, bpp(GG)%B(opp(h,GG)+1,q), npi(g), &
-                        x%z(zpos(x,S1,kj)+1), npi(h), 0.0_dp, tc(GG,S1)%B(oph(kj,L1)+1,q), npi(g))
+                        x(m)%z(zpos(x(m),S1,kj)+1), npi(h), 0.0_dp, tc(GG,p1)%B(oph(kj,L1)+1,q), npi(g))
                 else
                    call dgemm('T','N', npi(g), nhi(kj), npi(h), 1.0_dp, bpp(GG)%B(opp(g,GG)+1,q), npi(h), &
-                        x%z(zpos(x,S1,kj)+1), npi(h), 0.0_dp, tc(GG,S1)%B(oph(kj,L1)+1,q), npi(g))
+                        x(m)%z(zpos(x(m),S1,kj)+1), npi(h), 0.0_dp, tc(GG,p1)%B(oph(kj,L1)+1,q), npi(g))
                 endif
              endif
              ! Y[g,kj] = X[g,kl] B[kl,kj]
              if (npi(g) > 0 .and. nhi(kl) > 0) call dgemm('N','N', npi(g), nhi(kj), nhi(kl), 1.0_dp, &
-                  x%z(zpos(x,S1,kl)+1), npi(g), bhh(GG)%B(ohh(kj,GG)+1,q), nhi(kl), 0.0_dp, &
-                  yc(GG,S1)%B(oph(kj,L1)+1,q), npi(g))
+                  x(m)%z(zpos(x(m),S1,kl)+1), npi(g), bhh(GG)%B(ohh(kj,GG)+1,q), nhi(kl), 0.0_dp, &
+                  yc(GG,p1)%B(oph(kj,L1)+1,q), npi(g))
              ! S[ki,kj] = B[h,ki]^T X[h,kj]
              if (npi(h) > 0 .and. nhi(ki) > 0) then
                 call dgemm('T','N', nhi(ki), nhi(kj), npi(h), 1.0_dp, bph(GG)%B(oph(ki,GG)+1,q), npi(h), &
-                     x%z(zpos(x,S1,kj)+1), npi(h), 0.0_dp, S(h0(ki)+1,h0(kj)+1), nocca)
-                as(ki,kj) = .true.
+                     x(m)%z(zpos(x(m),S1,kj)+1), npi(h), 0.0_dp, S(h0(ki)+1,h0(kj)+1,m), nocca)
+                as(ki,kj,m) = .true.
              endif
           enddo
        enddo
-       ! U[ki,kj] = sum_g X[g,ki]^T T[g,kj]; jT
-       do t2 = 1, na
-          S2 = la(t2)
+       do p2 = 1, np
+          m  = pm(p2)
+          S2 = psym(p2)
           L2 = smul(GG, S2)
-          do t1 = 1, na
-             S1 = la(t1)
-             if (S1 == L2) jT(l) = jT(l) + ddot(nph(L2), tc(GG,S2)%B(1,q), 1, x%z(x%base(S1)+1), 1)
+          do p1 = 1, np
+             n  = pm(p1)
+             S1 = psym(p1)
+             ! U[ki,kj] += X[g,ki]^T T[g,kj] (parts of the same set)
+             if (n == m) then
+                do kj = 1, nir
+                   g = smul(kj, L2)
+                   ki = smul(g, S1)
+                   if (nhi(kj) == 0 .or. npi(g) == 0 .or. nhi(ki) == 0) cycle
+                   call dgemm('T','N', nhi(ki), nhi(kj), npi(g), 1.0_dp, x(m)%z(zpos(x(m),S1,ki)+1), npi(g), &
+                        tc(GG,p2)%B(oph(kj,L2)+1,q), npi(g), 1.0_dp, U(h0(ki)+1,h0(kj)+1), nocca)
+                   au(ki,kj) = .true.
+                enddo
+                ! jO: T(:,O_x) . X(:,O_y)
+                do iy = 1, 2
+                   jy = hirr(nC+iy)
+                   g  = smul(jy, S1)
+                   do ix = 1, 2
+                      jx = hirr(nC+ix)
+                      if (smul(jx, L2) /= g .or. npi(g) == 0) cycle
+                      oT = oph(jx,L2) + (hpos(nC+ix)-1)*npi(g) + 1
+                      oX = zpos(x(m),S1,jy) + (hpos(nC+iy)-1)*npi(g) + 1
+                      jO(l,ix,iy,m) = jO(l,ix,iy,m) + ddot(npi(g), tc(GG,p2)%B(oT,q), 1, x(m)%z(oX), 1)
+                   enddo
+                enddo
+             endif
+             ! jC: T(:,core) . X_n(:,core)
+             if (n > m .or. S1 /= L2) cycle
              do kj = 1, nir
                 g = smul(kj, L2)
-                ki = smul(g, S1)
-                if (nhi(kj) == 0 .or. npi(g) == 0 .or. nhi(ki) == 0) cycle
-                call dgemm('T','N', nhi(ki), nhi(kj), npi(g), 1.0_dp, x%z(zpos(x,S1,ki)+1), npi(g), &
-                     tc(GG,S2)%B(oph(kj,L2)+1,q), npi(g), 1.0_dp, U(h0(ki)+1,h0(kj)+1), nocca)
-                au(ki,kj) = .true.
+                if (npi(g) == 0) cycle
+                do j = 1, nhi(kj)
+                   if (hs(h0(kj)+j) > nC) cycle
+                   o = (j-1)*npi(g) + 1
+                   jC(l,m,n) = jC(l,m,n) + ddot(npi(g), tc(GG,p2)%B(oph(kj,L2)+o,q), 1, x(n)%z(zpos(x(n),S1,kj)+o), 1)
+                enddo
              enddo
           enddo
        enddo
@@ -452,61 +495,83 @@ contains
           enddo
        enddo
        ! LbH += S Y^T, KHP += S T^T, LbP += T Y^T, KHH += S S^T
-       do t1 = 1, na
-          S1 = la(t1)
+       do p1 = 1, np
+          m  = pm(p1)
+          S1 = psym(p1)
           L1 = smul(GG, S1)
           do kj = 1, nir
              g = smul(kj, L1)
              if (nhi(kj) == 0 .or. npi(g) == 0) cycle
              do ki = 1, nir
-                if (.not. as(ki,kj)) cycle
-                call dgemm('N','T', nhi(ki), npi(g), nhi(kj), 1.0_dp, S(h0(ki)+1,h0(kj)+1), nocca, &
-                     yc(GG,S1)%B(oph(kj,L1)+1,q), npi(g), 1.0_dp, buf(o3+h0(ki)+1+p0(g)*nocca,me), nocca)
-                call dgemm('N','T', nhi(ki), npi(g), nhi(kj), 1.0_dp, S(h0(ki)+1,h0(kj)+1), nocca, &
-                     tc(GG,S1)%B(oph(kj,L1)+1,q), npi(g), 1.0_dp, buf(o5+h0(ki)+1+p0(g)*nocca,me), nocca)
+                if (.not. as(ki,kj,m)) cycle
+                call dgemm('N','T', nhi(ki), npi(g), nhi(kj), 1.0_dp, S(h0(ki)+1,h0(kj)+1,m), nocca, &
+                     yc(GG,p1)%B(oph(kj,L1)+1,q), npi(g), 1.0_dp, buf(o3+h0(ki)+1+p0(g)*nocca,me), nocca)
+                call dgemm('N','T', nhi(ki), npi(g), nhi(kj), 1.0_dp, S(h0(ki)+1,h0(kj)+1,m), nocca, &
+                     tc(GG,p1)%B(oph(kj,L1)+1,q), npi(g), 1.0_dp, buf(o5+h0(ki)+1+p0(g)*nocca,me), nocca)
              enddo
-             do t2 = 1, na
-                S2 = la(t2)
-                L2 = smul(GG, S2)
+             do p2 = 1, np
+                if (pm(p2) /= m) cycle
+                L2 = smul(GG, psym(p2))
                 h = smul(kj, L2)
                 if (npi(h) == 0) cycle
-                call dgemm('N','T', npi(h), npi(g), nhi(kj), 1.0_dp, tc(GG,S2)%B(oph(kj,L2)+1,q), npi(h), &
-                     yc(GG,S1)%B(oph(kj,L1)+1,q), npi(g), 1.0_dp, buf(o4+p0(h)+1+p0(g)*nvirb,me), nvirb)
+                call dgemm('N','T', npi(h), npi(g), nhi(kj), 1.0_dp, tc(GG,p2)%B(oph(kj,L2)+1,q), npi(h), &
+                     yc(GG,p1)%B(oph(kj,L1)+1,q), npi(g), 1.0_dp, buf(o4+p0(h)+1+p0(g)*nvirb,me), nvirb)
+             enddo
+          enddo
+          ! the SOMO columns of KHP
+          do ix = 1, 2
+             kj = hirr(nC+ix)
+             g  = smul(kj, L1)
+             if (npi(g) == 0) cycle
+             j = hpos(nC+ix)
+             do ki = 1, nir
+                if (.not. as(ki,kj,m)) cycle
+                call dgemm('N','T', nhi(ki), npi(g), 1, 1.0_dp, S(h0(ki)+1,h0(kj)+j,m), nocca, &
+                     tc(GG,p1)%B(oph(kj,L1)+(j-1)*npi(g)+1,q), npi(g), 1.0_dp, &
+                     buf(o7+h0(ki)+1+p0(g)*nocca,me), nocca)
              enddo
           enddo
        enddo
-       do kj = 1, nir
-          do ki = 1, nir
-             if (.not. as(ki,kj)) cycle
-             do kl = 1, nir
-                if (as(kl,kj)) call dgemm('N','T', nhi(ki), nhi(kl), nhi(kj), 1.0_dp, S(h0(ki)+1,h0(kj)+1), nocca, &
-                     S(h0(kl)+1,h0(kj)+1), nocca, 1.0_dp, buf(o6+h0(ki)+1+h0(kl)*nocca,me), nocca)
+       do m = 1, nset
+          do kj = 1, nir
+             do ki = 1, nir
+                if (.not. as(ki,kj,m)) cycle
+                do kl = 1, nir
+                   if (as(kl,kj,m)) call dgemm('N','T', nhi(ki), nhi(kl), nhi(kj), 1.0_dp, &
+                        S(h0(ki)+1,h0(kj)+1,m), nocca, S(h0(kl)+1,h0(kj)+1,m), nocca, 1.0_dp, &
+                        buf(o6+h0(ki)+1+h0(kl)*nocca,me), nocca)
+                enddo
              enddo
+          enddo
+          do ix = 1, 2
+             j = h0(hirr(nC+ix)) + hpos(nC+ix)
+             call dgemm('N','T', nocca, nocca, 1, 1.0_dp, S(1,j,m), nocca, S(1,j,m), nocca, 1.0_dp, &
+                  buf(o8+1,me), nocca)
           enddo
        enddo
        ! the arrays of the driver
        do j = 1, nocca
           do i = 1, nocca
              Ghh(hs(i),hs(j),l) = -0.5_dp*cx*U(i,j)
-             Sq(hs(i),hs(j),l) = S(i,j)
+             Sq(hs(i),hs(j),l,:) = S(i,j,:)
           enddo
        enddo
        Fhp(:,:,l) = 0.0_dp
        if (dqf(l) /= 0.0_dp) then
-          Yf(:,:,l) = 0.25_dp*dqf(l)*Xt
+          Yf(:,:,l,:) = 0.25_dp*dqf(l)*Xt
        else
-          Yf(:,:,l) = 0.0_dp
+          Yf(:,:,l,:) = 0.0_dp
        endif
-       do t1 = 1, na
-          S1 = la(t1)
-          L1 = smul(GG, S1)
+       do p1 = 1, np
+          m  = pm(p1)
+          L1 = smul(GG, psym(p1))
           do kj = 1, nir
              g = smul(kj, L1)
              do j = 1, nhi(kj)
                 k = hs(h0(kj)+j)
                 o = oph(kj,L1) + (j-1)*npi(g)
                 do a = 1, npi(g)
-                   Yf(ps(p0(g)+a),k,l) = Yf(ps(p0(g)+a),k,l) - 0.25_dp*cx*yc(GG,S1)%B(o+a,q)
+                   Yf(ps(p0(g)+a),k,l,m) = Yf(ps(p0(g)+a),k,l,m) - 0.25_dp*cx*yc(GG,p1)%B(o+a,q)
                 enddo
              enddo
           enddo
@@ -518,14 +583,16 @@ contains
     !$omp end parallel
     call sum_threads(ntot, nthr, buf, sm)
     deallocate(buf)
-    LaH = 0.0_dp; LaP = 0.0_dp; LbH = 0.0_dp; KbT_HP = 0.0_dp; KbT_HH = 0.0_dp
+    LaH = 0.0_dp; LaP = 0.0_dp; LbH = 0.0_dp; KT_HP = 0.0_dp; KT_HH = 0.0_dp
     call add_sorted_hh(-2.0_dp*cx, sm(o1+1), LaH)
-    call add_sorted_hh(1.0_dp, sm(o6+1), KbT_HH)
+    call add_sorted_hh(1.0_dp, sm(o6+1), KT_HH(1,1,1))
+    call add_sorted_hh(1.0_dp, sm(o8+1), KT_HH(1,1,2))
     do j = 1, nocca
        do a = 1, nvirb
           LaP(ps(a),hs(j)) = -2.0_dp*cx*sm(o2+a+(j-1)*nvirb)
           LbH(hs(j),ps(a)) = -2.0_dp*cx*sm(o3+j+(a-1)*nocca)
-          KbT_HP(hs(j),ps(a)) = sm(o5+j+(a-1)*nocca)
+          KT_HP(hs(j),ps(a),1) = sm(o5+j+(a-1)*nocca)
+          KT_HP(hs(j),ps(a),2) = sm(o7+j+(a-1)*nocca)
        enddo
     enddo
     !$omp parallel do private(j, a) schedule(static)
@@ -536,8 +603,18 @@ contains
     enddo
     !$omp end parallel do
     deallocate(sm)
+    do m = 1, nset
+       do n = 1, m-1
+          jC(:,n,m) = jC(:,m,n)
+       enddo
+    enddo
 
-    ! gpp(Q,Q') = 2 T^Q . Yf^Q' = -cx/2 T^Q . Y^Q' + dqf(Q')/2 jT(Q)
+    ! gpp(Q,Q') = 2 sum_m T_m^Q . Yf_m^Q' = -cx/2 sum_m T_m^Q . Y_m^Q' + dqf(Q')/2 jT(Q)
+    allocate(jT(naux))
+    jT = 0.0_dp
+    do m = 1, nset
+       jT = jT + jC(:,m,m) + jO(:,1,1,m) + jO(:,2,2,m)
+    enddo
     !$omp parallel do private(l, f) schedule(static)
     do l = 1, naux
        f = 0.5_dp*dqf(l)
@@ -548,15 +625,17 @@ contains
        endif
     enddo
     !$omp end parallel do
+    deallocate(jT)
     do L1 = 1, nir
        if (nph(L1) == 0) cycle
-       do t2 = 1, na
-          GG = smul(L1, la(t2))
-          do t1 = 1, na
-             G2 = smul(L1, la(t1))
+       do p2 = 1, np
+          GG = smul(L1, psym(p2))
+          do p1 = 1, np
+             if (pm(p1) /= pm(p2)) cycle
+             G2 = smul(L1, psym(p1))
              if (nqi(GG) == 0 .or. nqi(G2) == 0) cycle
-             call dgemm('T','N', nqi(GG), nqi(G2), nph(L1), -0.5_dp*cx, tc(GG,la(t2))%B, nph(L1), &
-                  yc(G2,la(t1))%B, nph(L1), 1.0_dp, gpp(q0(GG)+1,q0(G2)+1), naux)
+             call dgemm('T','N', nqi(GG), nqi(G2), nph(L1), -0.5_dp*cx, tc(GG,p2)%B, nph(L1), &
+                  yc(G2,p1)%B, nph(L1), 1.0_dp, gpp(q0(GG)+1,q0(G2)+1), naux)
           enddo
        enddo
     enddo
@@ -567,38 +646,46 @@ contains
 ! sg_finish: z-dependent and mean-field contributions to the families
 ! and the metric matrix (grad_finish)
 !######################################################################
-  subroutine sg_finish(cx, dq, jT, Ta, Xt, Za, Zb, Sq, occH, Ghh, Fhp, gpp, g, pq)
+  subroutine sg_finish(nset, cx, dq, jT, Ta, Xt, wpp, Za, Zb, Sq, occH, Ghh, Fhp, gpp, g, pq)
 
-    real(dp), intent(in)    :: cx, dq(naux), jT(naux), Ta(nocca,nocca), Xt(nvirb,nocca)
-    real(dp), intent(in)    :: Za(nvirb,nocca), Zb(nvirb,nocca), Sq(nocca,nocca,naux)
+    integer(is), intent(in) :: nset
+    real(dp), intent(in)    :: cx, dq(naux), jT(naux), Ta(nocca,nocca), Xt(nvirb,nocca,nset), wpp(2,2)
+    real(dp), intent(in)    :: Za(nvirb,nocca), Zb(nvirb,nocca), Sq(nocca,nocca,naux,nset)
     real(dp), intent(in)    :: occH(nocca)
     real(dp), intent(inout) :: Ghh(nocca,nocca,naux), Fhp(nocca,nvirb,naux)
     real(dp), intent(in)    :: gpp(naux,naux)
     real(dp), intent(out)   :: g(naux,naux), pq(naux)
 
-    type(phset_t)         :: x, za1, zb1, zs
+    type(phset_t)         :: x(nset), za1, zb1, zs
     real(dp), allocatable :: Ts(:,:), S(:,:), Wa(:,:), Wb(:,:), Fa(:,:), Fb(:,:), Zt(:,:)
-    integer(is) :: nx, lx(8), n1, l1(8), n2, l2(8), l, q, GG, ki, kj, kl, ga, t, Sy, i, j, a, io
+    integer(is) :: nx(nset), lx(8,nset), n1, l1(8), n2, l2(8), l, q, GG, ki, kj, kl, ga, t, Sy, i, j, a, io, m
+    integer(is) :: cls(nocca)
     logical     :: act(8,8), as(8,8), am(8,8), af(8,8)
     real(dp)    :: f
 
-    call ph_pack(1_is, nocca, nocca, Xt, x)
+    do m = 1, nset
+       call ph_pack(1_is, nocca, nocca, Xt(1,1,m), x(m))
+       call active_parts(x(m), nx(m), lx(1,m))
+    enddo
     call ph_pack(1_is, nocca, nocca, Za, za1)
     call ph_pack(1_is, nocca, nocca, Zb, zb1)
-    call active_parts(x, nx, lx)
     call active_parts(za1, n1, l1)
     call active_parts(zb1, n2, l2)
     allocate(Ts(nocca,nocca), Zt(nvirb,nocca))
     call hh_sort(Ta, Ts, act)
     Zt = Za + Zb
     call ph_pack(1_is, nocca, nocca, Zt, zs)
+    ! class of the sorted holes: 1 core, 2 SOMO
+    do i = 1, nocca
+       cls(i) = merge(1, 2, hs(i) <= nC)
+    enddo
 
     ! Coulomb vector of the relaxed density
     pq = jT
     call sb_jq_hh(1_is, Ta, 1.0_dp, pq)
     call sb_jq_ph(zs, 2.0_dp, pq)
 
-    !$omp parallel private(S, Wa, Wb, Fa, Fb, l, q, GG, ki, kj, kl, ga, t, Sy, i, j, a, io, as, am, af, f)
+    !$omp parallel private(S, Wa, Wb, Fa, Fb, l, q, GG, ki, kj, kl, ga, t, Sy, i, j, a, io, m, as, am, af, f)
     call blas_sequential()
     allocate(S(nocca,nocca), Wa(nocca,nocca), Wb(nocca,nocca), Fa(nvirb,nocca), Fb(nvirb,nocca))
     !$omp do schedule(dynamic,4)
@@ -644,16 +731,16 @@ contains
              do j = h0(kl)+1, h0(kl)+nhi(kl)
                 do i = h0(ki)+1, h0(ki)+nhi(ki)
                    f = Wa(i,j) + Wa(j,i)
-                   if (hs(i) <= nC .and. hs(j) <= nC) f = f + Wb(i,j) + Wb(j,i)
+                   if (cls(i) == 1) f = f + Wb(i,j)
+                   if (cls(j) == 1) f = f + Wb(j,i)
                    Ghh(hs(i),hs(j),l) = Ghh(hs(i),hs(j),l) - 0.5_dp*cx*f
                 enddo
              enddo
           enddo
        enddo
 
-       ! Fa(a,i) = [B_HH Za^T](i,a), Fb = [S X^T + B_HH Zb^T](i,a)
+       ! Fa(a,i) = [B_HH Za^T + sum_m (S_m wpp) X_m^T](i,a), Fb = [B_HH Zb^T](i,a) (rows i in C)
        af = .false.
-       call hh_sort(Sq(1,1,l), S, as)
        Fa = 0.0_dp; Fb = 0.0_dp
        do t = 1, n1
           call z_bhh(za1, l1(t), GG, q, Fa, af)
@@ -661,16 +748,24 @@ contains
        do t = 1, n2
           call z_bhh(zb1, l2(t), GG, q, Fb, af)
        enddo
-       do t = 1, nx
-          Sy = lx(t)
-          do kj = 1, nir
-             ga = smul(kj, Sy)
-             if (npi(ga) == 0) cycle
-             do ki = 1, nir
-                if (.not. as(ki,kj)) cycle
-                call dgemm('N','T', npi(ga), nhi(ki), nhi(kj), 1.0_dp, x%z(zpos(x,Sy,kj)+1), npi(ga), &
-                     S(h0(ki)+1,h0(kj)+1), nocca, 1.0_dp, Fb(p0(ga)+1,h0(ki)+1), nvirb)
-                af(ga,ki) = .true.
+       do m = 1, nset
+          call hh_sort(Sq(1,1,l,m), S, as)
+          do j = 1, nocca
+             do i = 1, nocca
+                S(i,j) = wpp(cls(j),cls(i))*S(i,j)
+             enddo
+          enddo
+          do t = 1, nx(m)
+             Sy = lx(t,m)
+             do kj = 1, nir
+                ga = smul(kj, Sy)
+                if (npi(ga) == 0) cycle
+                do ki = 1, nir
+                   if (.not. as(ki,kj)) cycle
+                   call dgemm('N','T', npi(ga), nhi(ki), nhi(kj), 1.0_dp, x(m)%z(zpos(x(m),Sy,kj)+1), npi(ga), &
+                        S(h0(ki)+1,h0(kj)+1), nocca, 1.0_dp, Fa(p0(ga)+1,h0(ki)+1), nvirb)
+                   af(ga,ki) = .true.
+                enddo
              enddo
           enddo
        enddo

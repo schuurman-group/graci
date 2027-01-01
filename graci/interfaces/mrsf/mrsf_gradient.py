@@ -599,7 +599,8 @@ class GradientDriver:
             Lf[:, :, 0, 0] = 0.5*(CH @ Ta_loc); Rf[:, :, 0, 0] = CH
             Lf[:, :, 1, 0] = 0.5*(CP @ Xt);     Rf[:, :, 1, 0] = CP @ Xt
             xcfac = (Lf, Rf, [[1], [0]], self.xcgrid.passes([Ta, Tb]))
-        Ga, Gb = self.G_full(Ta_loc, None, None, jq_add=st['jT'], KbHP=st['KbT_HP'], KbHH=st['KbT_HH'],
+        Ga, Gb = self.G_full(Ta_loc, None, None, jq_add=st['jT'], KbHP=st['KT_HP'][:, :, 0],
+                             KbHH=st['KT_HH'][:, :, 0],
                              xcfac=xcfac)
         F[:, self.H] += 2.0*Ga[:, self.H]
         F[:, self.Cidx] += 2.0*Gb[:, self.Cidx]

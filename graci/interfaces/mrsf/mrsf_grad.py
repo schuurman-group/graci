@@ -161,31 +161,52 @@ def bdot(W, cls, nmo, naux):
     return out
 
 
+# weights of the columns (core, SOMO) of the amplitudes in the exchange with
+# the (core, SOMO) orbitals, MRSF: T^b = X~ X~^T (beta occupies the core)
+W_MRSF = np.array([[1.0, 0.0], [1.0, 0.0]])
+
+
 def state(cx, Xt, dims, dqf):
-    """per-state exchange-channel pass; dqf is the Coulomb vector of the
-    mean-field density paired with X~ X~^T in the families (the reference
-    density for MRSF); returns a dict of the outputs"""
+    """per-state exchange-channel pass for the exchange energy
+    -cx sum_m K[X_m]; Xt (nvirb, nocca) or a stack (nvirb, nocca, nset);
+    dqf is the Coulomb vector of the mean-field density paired with
+    sum_m X_m X_m^T in the families (the reference density for MRSF, None:
+    no such term); returns a dict of the outputs (see grad_state): Yf, Sq
+    with a trailing set index for a stack, KT_HP, KT_HH (.., .., 2) the
+    exchange matrices of the densities of all and of the SOMO columns, jC
+    (naux, nset, nset) and jO (naux, 2, 2, nset) the Coulomb vectors of the
+    pairs of core and SOMO columns, jT that of sum_m X_m X_m^T"""
     nocca, nvirb, naux = dims
+    stack = np.ndim(Xt) == 3
+    X = farr(Xt if stack else np.reshape(Xt, (nvirb, nocca, 1)))
+    ns = X.shape[2]
     out = {'LaH': fzeros(nocca, nocca), 'LaP': fzeros(nvirb, nocca),
            'LbH': fzeros(nocca, nvirb), 'LbP': fzeros(nvirb, nvirb),
            'Ghh': fzeros(nocca, nocca, naux), 'Fhp': fzeros(nocca, nvirb, naux),
-           'Yf': fzeros(nvirb, nocca, naux), 'Sq': fzeros(nocca, nocca, naux),
-           'gpp': fzeros(naux, naux), 'KbT_HP': fzeros(nocca, nvirb),
-           'KbT_HH': fzeros(nocca, nocca), 'jT': fzeros(naux), 'dq': fzeros(naux)}
-    keys = ['LaH', 'LaP', 'LbH', 'LbP', 'Ghh', 'Fhp', 'Yf', 'Sq', 'gpp', 'KbT_HP', 'KbT_HH', 'jT', 'dq']
-    libs.lib_func('mrsf_grad_state', (float(cx), farr(dqf), farr(Xt)) + tuple(out[k] for k in keys))
+           'Yf': fzeros(nvirb, nocca, naux, ns), 'Sq': fzeros(nocca, nocca, naux, ns),
+           'gpp': fzeros(naux, naux), 'KT_HP': fzeros(nocca, nvirb, 2),
+           'KT_HH': fzeros(nocca, nocca, 2), 'jC': fzeros(naux, ns, ns),
+           'jO': fzeros(naux, 2, 2, ns), 'dq': fzeros(naux)}
+    keys = ['LaH', 'LaP', 'LbH', 'LbP', 'Ghh', 'Fhp', 'Yf', 'Sq', 'gpp', 'KT_HP', 'KT_HH', 'jC', 'jO', 'dq']
+    libs.lib_func('mrsf_grad_state', (ns, float(cx), fzeros(naux) if dqf is None else farr(dqf), X)
+                  + tuple(out[k] for k in keys))
+    out['jT'] = np.einsum('qmm->q', out['jC']) + np.einsum('qxxm->q', out['jO'])
+    if not stack:
+        out['Yf'], out['Sq'] = out['Yf'][..., 0], out['Sq'][..., 0]
     return out
 
 
-def finish(cx, st, Ta_loc, Xt, Za, Zb, occH, dims):
+def finish(cx, st, Ta_loc, Xt, Za, Zb, occH, dims, wpp=W_MRSF):
     """adds the z-dependent and mean-field pieces to st['Ghh'], st['Fhp']
     (in place) and returns the metric matrix g and the Coulomb vector of
-    the relaxed density"""
+    the relaxed density; wpp: see grad_finish, st['jT'] has to be the
+    Coulomb vector of the particle-particle densities of both spins"""
     nocca, nvirb, naux = dims
+    ns = Xt.shape[2] if np.ndim(Xt) == 3 else 1
     g = fzeros(naux, naux); pq = fzeros(naux)
     libs.lib_func('mrsf_grad_finish',
-                  (float(cx), farr(st['dq']), farr(st['jT']), farr(Ta_loc), farr(Xt), farr(Za),
-                   farr(Zb), st['Sq'], farr(occH), st['Ghh'], st['Fhp'], st['gpp'], g, pq))
+                  (ns, float(cx), farr(st['dq']), farr(st['jT']), farr(Ta_loc), farr(Xt), farr(wpp), farr(Za),
+                   farr(Zb), farr(st['Sq']), farr(occH), st['Ghh'], st['Fhp'], st['gpp'], g, pq))
     return g, pq
 
 

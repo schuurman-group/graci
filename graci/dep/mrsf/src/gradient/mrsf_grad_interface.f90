@@ -52,17 +52,19 @@ contains
     call jblocks(nvec1, jq1, JHH1, JHP1, JPP1)
   end subroutine mrsf_jblocks_c
 
-  subroutine mrsf_grad_state_c(cx1, dqf1, Xt1, LaH1, LaP1, LbH1, LbP1, Ghh1, Fhp1, Yf1, &
-       Sq1, gpp1, KbTHP1, KbTHH1, jT1, dq1) bind(c, name='mrsf_grad_state')
-    real(dp), intent(in)  :: cx1, dqf1(naux), Xt1(nvirb,nocca)
+  subroutine mrsf_grad_state_c(nset1, cx1, dqf1, Xt1, LaH1, LaP1, LbH1, LbP1, Ghh1, Fhp1, Yf1, &
+       Sq1, gpp1, KTHP1, KTHH1, jC1, jO1, dq1) bind(c, name='mrsf_grad_state')
+    integer(is), intent(in) :: nset1
+    real(dp), intent(in)  :: cx1, dqf1(naux), Xt1(nvirb,nocca,nset1)
     real(dp), intent(out) :: dq1(naux)
     real(dp), intent(out) :: LaH1(nocca,nocca), LaP1(nvirb,nocca), LbH1(nocca,nvirb), &
                              LbP1(nvirb,nvirb)
     real(dp), intent(out) :: Ghh1(nocca,nocca,naux), Fhp1(nocca,nvirb,naux), &
-                             Yf1(nvirb,nocca,naux), Sq1(nocca,nocca,naux), gpp1(naux,naux)
-    real(dp), intent(out) :: KbTHP1(nocca,nvirb), KbTHH1(nocca,nocca), jT1(naux)
-    call grad_state(cx1, dqf1, Xt1, LaH1, LaP1, LbH1, LbP1, Ghh1, Fhp1, Yf1, Sq1, gpp1, &
-         KbTHP1, KbTHH1, jT1, dq1)
+                             Yf1(nvirb,nocca,naux,nset1), Sq1(nocca,nocca,naux,nset1), gpp1(naux,naux)
+    real(dp), intent(out) :: KTHP1(nocca,nvirb,2), KTHH1(nocca,nocca,2), jC1(naux,nset1,nset1), &
+                             jO1(naux,2,2,nset1)
+    call grad_state(nset1, cx1, dqf1, Xt1, LaH1, LaP1, LbH1, LbP1, Ghh1, Fhp1, Yf1, Sq1, gpp1, &
+         KTHP1, KTHH1, jC1, jO1, dq1)
   end subroutine mrsf_grad_state_c
 
   subroutine mrsf_grad_dq_c(occ1, dq1) bind(c, name='mrsf_grad_dq')
@@ -97,15 +99,16 @@ contains
     call grad_bdot(nw1, cls1, W1, out1)
   end subroutine mrsf_grad_bdot_c
 
-  subroutine mrsf_grad_finish_c(cx1, dq1, jT1, Ta1, Xt1, Za1, Zb1, Sq1, occH1, Ghh1, Fhp1, &
+  subroutine mrsf_grad_finish_c(nset1, cx1, dq1, jT1, Ta1, Xt1, wpp1, Za1, Zb1, Sq1, occH1, Ghh1, Fhp1, &
        gpp1, g1, pq1) bind(c, name='mrsf_grad_finish')
-    real(dp), intent(in)    :: cx1, dq1(naux), jT1(naux), Ta1(nocca,nocca), Xt1(nvirb,nocca)
-    real(dp), intent(in)    :: Za1(nvirb,nocca), Zb1(nvirb,nocca), Sq1(nocca,nocca,naux)
+    integer(is), intent(in) :: nset1
+    real(dp), intent(in)    :: cx1, dq1(naux), jT1(naux), Ta1(nocca,nocca), Xt1(nvirb,nocca,nset1), wpp1(2,2)
+    real(dp), intent(in)    :: Za1(nvirb,nocca), Zb1(nvirb,nocca), Sq1(nocca,nocca,naux,nset1)
     real(dp), intent(in)    :: occH1(nocca)
     real(dp), intent(inout) :: Ghh1(nocca,nocca,naux), Fhp1(nocca,nvirb,naux)
     real(dp), intent(in)    :: gpp1(naux,naux)
     real(dp), intent(out)   :: g1(naux,naux), pq1(naux)
-    call grad_finish(cx1, dq1, jT1, Ta1, Xt1, Za1, Zb1, Sq1, occH1, Ghh1, Fhp1, gpp1, g1, pq1)
+    call grad_finish(nset1, cx1, dq1, jT1, Ta1, Xt1, wpp1, Za1, Zb1, Sq1, occH1, Ghh1, Fhp1, gpp1, g1, pq1)
   end subroutine mrsf_grad_finish_c
 
   subroutine mrsf_grad_reffam_c(cx1, dq1, occH1, Ghh1, g1) bind(c, name='mrsf_grad_reffam')

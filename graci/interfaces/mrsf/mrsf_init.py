@@ -139,6 +139,27 @@ def set_variant(variant):
     return
 
 #
+def cv_tables(mult):
+    """coupling tables of the CV-MRSF sets G, D, S, T (and U for triplets):
+    a dict with nset, theta (set), a, b (x, s, set), o (x, y, pair slot, set),
+    fp (pair slot, set), w_co, w_ov (xy, z, s, set), vJ (xy, set, set), vK, cK
+    (x, y, set, set); see dep/mrsf/src/cv/mrsf_cv.f90"""
+
+    m = 5
+    shapes = [('theta', (m,)), ('a', (2, 2, m)), ('b', (2, 2, m)), ('o', (2, 2, 3, m)), ('fp', (3, m)),
+              ('w_co', (3, 2, 2, m)), ('w_ov', (3, 2, 2, m)), ('vJ', (3, m, m)), ('vK', (2, 2, m, m)),
+              ('cK', (2, 2, m, m))]
+    t = {name: np.zeros(shape, order='F') for name, shape in shapes}
+    n = int(libs.lib_func('mrsf_cv_tables', (int(mult), 0) + tuple(t.values()))[0])
+    for name in t:
+        t[name] = t[name][..., :n]
+        if name in ('vJ', 'vK', 'cK'):
+            t[name] = t[name][..., :n, :]
+    t['nset'] = n
+
+    return t
+
+#
 def set_exchange(mode):
     """exchange term of the sigma vectors: 'auto' (explicit (ij|ab) tensor
     when it fits mem_budget, else the DF plane sweep), 'tensor', 'df';

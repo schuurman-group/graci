@@ -394,30 +394,39 @@ contains
 
 !######################################################################
 ! grad_state: per-state exchange-channel quantities in one pass over
-! the Q-blocks:
-!   T^Q = B^Q_PP X~,  U^Q = X~^T T^Q,  Y^Q = X~ B^Q_HH,  S^Q = B^Q_HP X~
-!   LaH = -2cx sum_Q B^Q_HH U^Q,   LaP = -2cx sum_Q (B^Q_HP)^T U^Q
-!   LbH = -2cx sum_Q S^Q (Y^Q)^T,  LbP = -2cx sum_Q T^Q (Y^Q)^T
-!   Ghh^Q = -cx/2 U^Q,  Yf^Q = -cx/4 Y^Q + dqf(Q)/4 X~
-!   (dqf: Coulomb vector of the density whose J pair with X~X~^T enters the
-!   families, the reference d^Q for MRSF; dq returns the reference d^Q)
-!   gpp(Q,Q') = 2 sum_aj T^Q_aj Yf^Q'_aj
-!   KbT_HP = sum_Q S^Q (T^Q)^T,  KbT_HH = sum_Q S^Q (S^Q)^T   (K[X~X~^T] blocks)
-!   jT(Q) = sum_aj T^Q_aj X~_aj                                (Coulomb vector of X~X~^T)
+! the Q-blocks, for a state with the exchange energy -cx sum_m K[X_m]
+! (m = 1..nset; one matrix X~ for MRSF, one per set for CV-MRSF):
+!   T_m^Q = B^Q_PP X_m,  U^Q = sum_m X_m^T T_m^Q,  Y_m^Q = X_m B^Q_HH,
+!   S_m^Q = B^Q_HP X_m
+!   LaH = -2cx sum_Q B^Q_HH U^Q,     LaP = -2cx sum_Q (B^Q_HP)^T U^Q
+!   LbH = -2cx sum_Qm S_m^Q (Y_m^Q)^T,  LbP = -2cx sum_Qm T_m^Q (Y_m^Q)^T
+!   Ghh^Q = -cx/2 U^Q,  Yf_m^Q = -cx/4 Y_m^Q + dqf(Q)/4 X_m
+!   (dqf: Coulomb vector of the density whose J pair with sum X_m X_m^T
+!   enters the families, the reference d^Q for MRSF; dq returns the
+!   reference d^Q)
+!   gpp(Q,Q') = 2 sum_m sum_aj T_m^Q_aj Yf_m^Q'_aj
+! Exchange matrices of the densities sum_m X_m 1_s X_m^T, s = 1: all
+! columns, s = 2: the two SOMO columns:
+!   KT_HP(s) = sum_Qm S_m^Q 1_s (T_m^Q)^T,  KT_HH(s) = sum_Qm S_m^Q 1_s (S_m^Q)^T
+! and Coulomb vectors of the pairs of columns:
+!   jC(Q,m,n)   = sum_{a, j in C} T_m^Q_aj X_n_aj
+!   jO(Q,x,y,m) = sum_a T_m^Q_{a,O_x} X_m_{a,O_y}
 !######################################################################
-  subroutine grad_state(cx, dqf, Xt, LaH, LaP, LbH, LbP, Ghh, Fhp, Yf, Sq, gpp, &
-       KbT_HP, KbT_HH, jT, dq)
+  subroutine grad_state(nset, cx, dqf, Xt, LaH, LaP, LbH, LbP, Ghh, Fhp, Yf, Sq, gpp, &
+       KT_HP, KT_HH, jC, jO, dq)
 
-    real(dp), intent(in)  :: cx, dqf(naux), Xt(nvirb,nocca)
+    integer(is), intent(in) :: nset
+    real(dp), intent(in)  :: cx, dqf(naux), Xt(nvirb,nocca,nset)
     real(dp), intent(out) :: dq(naux)
     real(dp), intent(out) :: LaH(nocca,nocca), LaP(nvirb,nocca), LbH(nocca,nvirb), &
                              LbP(nvirb,nvirb)
     real(dp), intent(out) :: Ghh(nocca,nocca,naux), Fhp(nocca,nvirb,naux), &
-                             Yf(nvirb,nocca,naux), Sq(nocca,nocca,naux), gpp(naux,naux)
-    real(dp), intent(out) :: KbT_HP(nocca,nvirb), KbT_HH(nocca,nocca), jT(naux)
+                             Yf(nvirb,nocca,naux,nset), Sq(nocca,nocca,naux,nset), gpp(naux,naux)
+    real(dp), intent(out) :: KT_HP(nocca,nvirb,2), KT_HH(nocca,nocca,2), jC(naux,nset,nset), &
+                             jO(naux,2,2,nset)
 
-    integer(is)           :: blk, Q0, Ql, Q, kk, k, j, ldT, nQb, p
-    real(dp), allocatable :: dd(:), Yw(:,:,:), U(:,:), Tc(:,:,:)
+    integer(is)           :: blk, Q0, Ql, Q, kk, k, j, ldT, nQb, p, m, n, x, y, ncol, nph1
+    real(dp), allocatable :: dd(:), U(:,:,:), Tc(:,:,:), S1(:,:,:), jT(:)
     real(dp), external    :: ddot
 
     ! Coulomb vector of the reference density: d^Q = sum_p B^Q_pp occ_p
@@ -428,44 +437,46 @@ contains
        enddo
     enddo
     if (sb_ready) then
-       call sg_state(cx, dqf, Xt, LaH, LaP, LbH, LbP, Ghh, Fhp, Yf, Sq, gpp, KbT_HP, KbT_HH, jT)
+       call sg_state(nset, cx, dqf, Xt, LaH, LaP, LbH, LbP, Ghh, Fhp, Yf, Sq, gpp, KT_HP, KT_HH, jC, jO)
        return
     endif
 
-    call ensure_work(1_is)
-    ldT = nvirb*nQ
-    allocate(dd(nvirb), U(nocca,nocca), Tc(nvirb,nocca,nQ))
-    allocate(Yw(nvirb,nocca,naux))
+    call ensure_work(nset)
+    ldT  = nvirb*nQ
+    ncol = nocca*nset
+    nph1 = nvirb*nocca
+    allocate(dd(nvirb), U(nocca,nocca,nQ), Tc(nvirb,nocca,nQ), S1(nocca,nocca,nset), jT(naux))
 
-    ! Y^Q = X~ B^Q_HH for all Q in one dgemm
-    call dgemm('N','N', nvirb, nocca*naux, nocca, 1.0_dp, Xt, nvirb, BooQ, nocca, &
-         0.0_dp, Yw, nvirb)
-    do Q = 1, naux
-       Yf(:,:,Q) = -0.25_dp*cx*Yw(:,:,Q) + 0.25_dp*dqf(Q)*Xt
+    ! Yf_m^Q = -cx/4 X_m B^Q_HH for all Q in one dgemm
+    do m = 1, nset
+       call dgemm('N','N', nvirb, nocca*naux, nocca, -0.25_dp*cx, Xt(1,1,m), nvirb, BooQ, nocca, &
+            0.0_dp, Yf(1,1,1,m), nvirb)
     enddo
-    ! S^Q = B^Q_HP X~
+    ! S_m^Q = B^Q_HP X_m
+    LbH = 0.0_dp; KT_HH = 0.0_dp
     do Q = 1, naux
-       call dgemm('N','N', nocca, nocca, nvirb, 1.0_dp, Bhp(1,1,Q), nocca, Xt, nvirb, &
-            0.0_dp, Sq(1,1,Q), nocca)
-    enddo
-    LbH = 0.0_dp; KbT_HH = 0.0_dp
-    do Q = 1, naux
-       call dgemm('N','T', nocca, nvirb, nocca, -2.0_dp*cx, Sq(1,1,Q), nocca, Yw(1,1,Q), nvirb, &
-            1.0_dp, LbH, nocca)
-       call dgemm('N','T', nocca, nocca, nocca, 1.0_dp, Sq(1,1,Q), nocca, Sq(1,1,Q), nocca, &
-            1.0_dp, KbT_HH, nocca)
+       call dgemm('N','N', nocca, ncol, nvirb, 1.0_dp, Bhp(1,1,Q), nocca, Xt, nvirb, &
+            0.0_dp, S1, nocca)
+       call dgemm('N','T', nocca, nocca, ncol, 1.0_dp, S1, nocca, S1, nocca, 1.0_dp, KT_HH, nocca)
+       do m = 1, nset
+          Sq(:,:,Q,m) = S1(:,:,m)
+          call dgemm('N','T', nocca, nvirb, nocca, 8.0_dp, S1(1,1,m), nocca, Yf(1,1,Q,m), nvirb, &
+               1.0_dp, LbH, nocca)
+          call dgemm('N','T', nocca, nocca, 2_is, 1.0_dp, S1(1,nC+1,m), nocca, S1(1,nC+1,m), nocca, &
+               1.0_dp, KT_HH(1,1,2), nocca)
+       enddo
     enddo
 
-    LaH = 0.0_dp; LaP = 0.0_dp; LbP = 0.0_dp; KbT_HP = 0.0_dp; gpp = 0.0_dp
-    Fhp = 0.0_dp
+    LaH = 0.0_dp; LaP = 0.0_dp; LbP = 0.0_dp; KT_HP = 0.0_dp; gpp = 0.0_dp
+    Fhp = 0.0_dp; jC = 0.0_dp; jO = 0.0_dp
 
     do blk = 1, nblk
        Q0  = (blk-1)*nQ
        nQb = min(nQ, naux - Q0)
-       ! T^Q = B^Q_PP X~ into Twork(:,Ql,:,1)
+       ! T_m^Q = B^Q_PP X_m into Twork(:,Ql,:,m)
        if (vv_full) then
           do Ql = 1, nQb
-             call dgemm('N','N', nvirb, nocca, nvirb, 1.0_dp, Bvv(1,1,Q0+Ql), nvirb, &
+             call dgemm('N','N', nvirb, ncol, nvirb, 1.0_dp, Bvv(1,1,Q0+Ql), nvirb, &
                   Xt, nvirb, 0.0_dp, Twork(1,Ql,1,1), ldT)
           enddo
        else
@@ -474,66 +485,111 @@ contains
              if (k > nplane) exit
              Q  = 2*k - 1
              Ql = 2*kk - 1
-             call plane_apply(nocca, Bvv(1,1,k), Xt, Q, Ql, ldT, dd)
+             call plane_apply(ncol, Bvv(1,1,k), Xt, Q, Ql, ldT, dd)
           enddo
        endif
-       do Ql = 1, nQb
-          Q = Q0 + Ql
-          ! U^Q = X~^T T^Q
-          call dgemm('T','N', nocca, nocca, nvirb, 1.0_dp, Xt, nvirb, Twork(1,Ql,1,1), ldT, &
-               0.0_dp, U, nocca)
-          Ghh(:,:,Q) = -0.5_dp*cx*U
-          call dgemm('N','N', nocca, nocca, nocca, -2.0_dp*cx, BooQ(1,1,Q), nocca, U, nocca, &
-               1.0_dp, LaH, nocca)
-          call dgemm('T','N', nvirb, nocca, nocca, -2.0_dp*cx, Bhp(1,1,Q), nocca, U, nocca, &
-               1.0_dp, LaP, nvirb)
-          call dgemm('N','T', nvirb, nvirb, nocca, -2.0_dp*cx, Twork(1,Ql,1,1), ldT, Yw(1,1,Q), nvirb, &
+       U = 0.0_dp
+       do m = 1, nset
+          !$omp parallel do private(Ql, j)
+          do Ql = 1, nQb
+             do j = 1, nocca
+                Tc(:,j,Ql) = Twork(:,Ql,j,m)
+             enddo
+          enddo
+          !$omp end parallel do
+          call dgemm('T','N', nocca, nocca*nQb, nvirb, 1.0_dp, Xt(1,1,m), nvirb, Tc, nvirb, &
+               1.0_dp, U, nocca)
+          call dgemm('N','T', nvirb, nvirb, nocca*nQb, 8.0_dp, Tc, nvirb, Yf(1,1,Q0+1,m), nvirb, &
                1.0_dp, LbP, nvirb)
-          call dgemm('N','T', nocca, nvirb, nocca, 1.0_dp, Sq(1,1,Q), nocca, Twork(1,Ql,1,1), ldT, &
-               1.0_dp, KbT_HP, nocca)
-          jT(Q) = 0.0_dp
-          do j = 1, nocca
-             jT(Q) = jT(Q) + ddot(nvirb, Twork(1,Ql,j,1), 1_is, Xt(1,j), 1_is)
-             Tc(:,j,Ql) = Twork(:,Ql,j,1)
+          call dgemm('N','T', nocca, nvirb, nocca*nQb, 1.0_dp, Sq(1,1,Q0+1,m), nocca, Tc, nvirb, &
+               1.0_dp, KT_HP, nocca)
+          ! gpp(Q0+1:Q0+nQb, :) += 2 sum_aj T_m^Q_aj Yf_m^Q'_aj
+          call dgemm('T','N', nQb, naux, nph1, 2.0_dp, Tc, nph1, Yf(1,1,1,m), nph1, &
+               1.0_dp, gpp(Q0+1,1), naux)
+          do n = 1, m
+             if (nC > 0) call dgemv('T', nvirb*nC, nQb, 1.0_dp, Tc, nph1, Xt(1,1,n), 1_is, 0.0_dp, &
+                  jC(Q0+1,m,n), 1_is)
+          enddo
+          do Ql = 1, nQb
+             call dgemm('N','T', nocca, nvirb, 2_is, 1.0_dp, Sq(1,nC+1,Q0+Ql,m), nocca, Tc(1,nC+1,Ql), nvirb, &
+                  1.0_dp, KT_HP(1,1,2), nocca)
+             do y = 1, 2
+                do x = 1, 2
+                   jO(Q0+Ql,x,y,m) = ddot(nvirb, Tc(1,nC+x,Ql), 1_is, Xt(1,nC+y,m), 1_is)
+                enddo
+             enddo
           enddo
        enddo
-       ! gpp(Q0+1:Q0+nQb, :) = 2 sum_aj T^Q_aj Yf^Q'_aj
-       call dgemm('T','N', nQb, naux, nvirb*nocca, 2.0_dp, Tc, nvirb*nocca, Yf, nvirb*nocca, &
-            0.0_dp, gpp(Q0+1,1), naux)
+       do Ql = 1, nQb
+          Q = Q0 + Ql
+          Ghh(:,:,Q) = -0.5_dp*cx*U(:,:,Ql)
+          call dgemm('N','N', nocca, nocca, nocca, -2.0_dp*cx, BooQ(1,1,Q), nocca, U(1,1,Ql), nocca, &
+               1.0_dp, LaH, nocca)
+          call dgemm('T','N', nvirb, nocca, nocca, -2.0_dp*cx, Bhp(1,1,Q), nocca, U(1,1,Ql), nocca, &
+               1.0_dp, LaP, nvirb)
+       enddo
+    enddo
+    do m = 1, nset
+       do n = 1, m-1
+          jC(:,n,m) = jC(:,m,n)
+       enddo
     enddo
 
-    deallocate(dd, U, Tc, Yw)
+    ! the Coulomb pair with the external vector
+    if (any(dqf /= 0.0_dp)) then
+       jT = 0.0_dp
+       do m = 1, nset
+          jT = jT + jC(:,m,m) + jO(:,1,1,m) + jO(:,2,2,m)
+       enddo
+       !$omp parallel do private(Q, m)
+       do Q = 1, naux
+          gpp(:,Q) = gpp(:,Q) + 0.5_dp*dqf(Q)*jT
+          do m = 1, nset
+             Yf(:,:,Q,m) = Yf(:,:,Q,m) + 0.25_dp*dqf(Q)*Xt(:,:,m)
+          enddo
+       enddo
+       !$omp end parallel do
+    endif
+
+    deallocate(dd, U, Tc, S1, jT)
 
   end subroutine grad_state
 
 !######################################################################
 ! grad_finish: z-dependent and mean-field contributions to the families
-! and the metric matrix g.
+! and the metric matrix g, for the state densities
+!   T^a = Ta (on HxH, including the HxH part of T^b) + sum_m X_m w_a X_m^T,
+!   T^b = sum_m X_m w_b X_m^T
+! and the particle-hole densities sym(Za), sym(Zb).
+! wpp(c,r): weight of the columns c (1 C, 2 SOMOs) of X_m in the exchange
+! with the occupied orbitals r: wpp(:,1) = w_a + w_b (rows C),
+! wpp(:,2) = w_a (rows SOMO); jT: Coulomb vector of sum_m X_m (w_a + w_b) X_m^T.
 !   pq(Q) = sum_HH B^Q.Ta + jT(Q) + 2 sum_HP B^Q.(Za+Zb)       (Coulomb vector of P_t)
 !   J-type:  Ghh += dq/2 Ta + pq/2 diag(occ_H),  Fhp += dq (Za+Zb)^T
 !   K-type (alpha, D^a = 1_H):
 !        Ghh += -cx/2 [Ta B^Q_HH + B^Q_HH Ta + Za^T B^Q_HP^T + B^Q_HP Za]
 !        Fhp += -cx   [B^Q_HH Za^T]
-!   K-type (beta, D^b = 1_C; rows/cols restricted to C):
-!        Ghh|_CC += -cx/2 [Zb^T B^Q_HP^T + B^Q_HP Zb]
-!        Fhp|_C  += -cx   [S^Q X~^T + B^Q_HH Zb^T]
+!   K-type (beta, D^b = 1_C; 1_C on the side of the occupied orbital):
+!        Ghh += -cx/2 [Zb^T B^Q_HP^T 1_C + 1_C B^Q_HP Zb]
+!        Fhp += -cx 1_C [B^Q_HH Zb^T]
+!   K-type (X_m, both spins):  Fhp(i,a) += -cx sum_mj S_m^Q(i,j) wpp(j,i) X_m(a,j)
 !   g(Q,Q') = sum_HH B^Q Ghh^Q' + sum_HP B^Q Fhp^Q' + gpp(Q,Q')
 !######################################################################
-  subroutine grad_finish(cx, dq, jT, Ta, Xt, Za, Zb, Sq, occH, Ghh, Fhp, gpp, g, pq)
+  subroutine grad_finish(nset, cx, dq, jT, Ta, Xt, wpp, Za, Zb, Sq, occH, Ghh, Fhp, gpp, g, pq)
 
-    real(dp), intent(in)    :: cx, dq(naux), jT(naux), Ta(nocca,nocca), Xt(nvirb,nocca)
-    real(dp), intent(in)    :: Za(nvirb,nocca), Zb(nvirb,nocca), Sq(nocca,nocca,naux)
+    integer(is), intent(in) :: nset
+    real(dp), intent(in)    :: cx, dq(naux), jT(naux), Ta(nocca,nocca), Xt(nvirb,nocca,nset), wpp(2,2)
+    real(dp), intent(in)    :: Za(nvirb,nocca), Zb(nvirb,nocca), Sq(nocca,nocca,naux,nset)
     real(dp), intent(in)    :: occH(nocca)
     real(dp), intent(inout) :: Ghh(nocca,nocca,naux), Fhp(nocca,nvirb,naux)
     real(dp), intent(in)    :: gpp(naux,naux)
     real(dp), intent(out)   :: g(naux,naux), pq(naux)
 
-    integer(is)           :: Q, i, j, a
+    integer(is)           :: Q, i, j, a, m
     real(dp), allocatable :: ZT(:,:), ZaT(:,:), ZbT(:,:), W(:,:), Wb(:,:), WF(:,:)
-    real(dp), external    :: ddot
 
     if (sb_ready) then
-       call sg_finish(cx, dq, jT, Ta, Xt, Za, Zb, Sq, occH, Ghh, Fhp, gpp, g, pq)
+       call sg_finish(nset, cx, dq, jT, Ta, Xt, wpp, Za, Zb, Sq, occH, Ghh, Fhp, gpp, g, pq)
        return
     endif
     allocate(ZT(nocca,nvirb), ZaT(nocca,nvirb), ZbT(nocca,nvirb))
@@ -560,20 +616,22 @@ contains
        Ghh(:,:,Q) = Ghh(:,:,Q) - 0.5_dp*cx*(W + transpose(W))
        ! Fhp += -cx B_HH Za^T
        call dgemm('N','N', nocca, nvirb, nocca, -cx, BooQ(1,1,Q), nocca, ZaT, nocca, 1.0_dp, Fhp(1,1,Q), nocca)
-       ! beta mean-field exchange, restricted to the core rows/columns
+       ! beta mean-field exchange: the rows of B_HP Zb and B_HH Zb^T are core orbitals
        call dgemm('N','N', nocca, nocca, nvirb, 1.0_dp, Bhp(1,1,Q), nocca, Zb, nvirb, 0.0_dp, Wb, nocca)
-       Wb = Wb + transpose(Wb)
-       do j = 1, nC
-          do i = 1, nC
-             Ghh(i,j,Q) = Ghh(i,j,Q) - 0.5_dp*cx*Wb(i,j)
+       Wb(nC+1:,:) = 0.0_dp
+       Ghh(:,:,Q) = Ghh(:,:,Q) - 0.5_dp*cx*(Wb + transpose(Wb))
+       call dgemm('N','N', nocca, nvirb, nocca, 1.0_dp, BooQ(1,1,Q), nocca, ZbT, nocca, 0.0_dp, WF, nocca)
+       WF(nC+1:,:) = 0.0_dp
+       ! exchange of the densities of the amplitudes
+       do m = 1, nset
+          do j = 1, nocca
+             W(1:nC,j)  = Sq(1:nC,j,Q,m)*wpp(merge(1,2,j <= nC),1)
+             W(nC+1:,j) = Sq(nC+1:,j,Q,m)*wpp(merge(1,2,j <= nC),2)
           enddo
+          call dgemm('N','T', nocca, nvirb, nocca, 1.0_dp, W, nocca, Xt(1,1,m), nvirb, 1.0_dp, WF, nocca)
        enddo
-       call dgemm('N','T', nocca, nvirb, nocca, 1.0_dp, Sq(1,1,Q), nocca, Xt, nvirb, 0.0_dp, WF, nocca)
-       call dgemm('N','N', nocca, nvirb, nocca, 1.0_dp, BooQ(1,1,Q), nocca, ZbT, nocca, 1.0_dp, WF, nocca)
        do a = 1, nvirb
-          do i = 1, nC
-             Fhp(i,a,Q) = Fhp(i,a,Q) - cx*WF(i,a)
-          enddo
+          Fhp(:,a,Q) = Fhp(:,a,Q) - cx*WF(:,a)
        enddo
     enddo
 

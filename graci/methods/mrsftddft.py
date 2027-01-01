@@ -357,7 +357,7 @@ class Mrsftddft(cimethod.Cimethod):
         import graci.interfaces.mrsf.mrsf_gradient as mrsf_gradient
 
         if self.verbose:
-            output.print_mrsftddft_gradient_header(self.label)
+            output.print_mrsftddft_gradient_header(self.label, self.method_name())
 
         # derivative couplings (0-based pairs)
         nst_avail = self.n_states()
@@ -386,7 +386,11 @@ class Mrsftddft(cimethod.Cimethod):
                 output.print_message('  Z-vector warm start: no usable Z-vectors in '
                                      + str(getattr(guess, 'label', self.guess_label)) + '; cold start')
 
-        driver = mrsf_gradient.GradientDriver(self)
+        if self.variant == 'cv-mrsf':
+            import graci.interfaces.mrsf.mrsf_cvgradient as mrsf_cvgradient
+            driver = mrsf_cvgradient.CVGradientDriver(self)
+        else:
+            driver = mrsf_gradient.GradientDriver(self)
         if pairs is None:
             res = driver.run(states, zguess=zguess)
             self.nac = None
@@ -501,9 +505,9 @@ class Mrsftddft(cimethod.Cimethod):
                          'factors: remove the keyword spc')
             if self.precision != 'double':
                 sys.exit('\n ERROR: variant = cv-mrsf requires precision = double')
-            if self.grad_states is not None or self.nac_pairs is not None:
-                sys.exit('\n ERROR: gradients and derivative couplings are not '
-                         'available yet for variant = cv-mrsf')
+            if self.nac_pairs is not None:
+                sys.exit('\n ERROR: derivative couplings are not available yet '
+                         'for variant = cv-mrsf')
 
         if self.charge != self.scf.charge:
             sys.exit('\n ERROR: MRSF-TDDFT charge must equal the SCF charge')

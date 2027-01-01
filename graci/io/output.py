@@ -678,13 +678,13 @@ def print_moments(states, irr, momts):
     return
 
 #
-def print_mrsftddft_gradient_header(label):
-    """ print out the header of the MRSF-TDDFT gradients"""
+def print_mrsftddft_gradient_header(label, name='MRSF-TDDFT'):
+    """ print out the header of the gradients; name: that of the method"""
 
     LLEN = 76
 
     with output_file(file_names['out_file'], 'a+') as outfile:
-        title = 'MRSF-TDDFT gradient, label = '+str(label)
+        title = name+' gradient, label = '+str(label)
         lpad = int(0.5*(max(0,LLEN-len(title))))
         pstr = str('*'.ljust(lpad)+title)
         pstr = pstr.ljust(LLEN-1)+'*'

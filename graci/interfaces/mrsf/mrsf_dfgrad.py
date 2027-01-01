@@ -163,7 +163,7 @@ class Petite:
         for v in range(nvec):
             ents = [st for e, st in enumerate(entries) if vec_of[e] == v]
             if ents:
-                g = sum(st['g'] for st in ents)
+                g = sum(st['g'] for st in ents if 'g' in st)
                 dev = max(dev, self.metric_deviation(L, g + g.T))
             for st in ents:
                 if not st.get('hh_only', False):
@@ -188,9 +188,10 @@ def df_grad_factorised(mol, auxmol, L, C_H, C_P, entries, vec_of=None, nvec=None
                        petite=None):
     """
     L: the metric (Metric, or its triangular Cholesky factor).
-    entries: list of dicts with the keys g and Ghh (unless pp_only), Fhp,
-    Yf, Xt; `hh_only` marks an entry with the hole-hole family alone (Ghh,
-    g), `pp_only` one without the first family. vec_of[e]: the output
+    entries: list of dicts with the keys Ghh, Fhp, Yf, Xt and g; `hh_only`
+    marks an entry with the hole-hole family alone (Ghh), `pp_only` one with
+    the second family alone (Yf, Xt). One entry per vector holds the
+    two-index density g, the others may leave it out. vec_of[e]: the output
     vector the entry e adds to (default: one vector per entry).
     Returns an array (nvec, natm, 3); stats (a dict) receives the
     statistics of the kernel and the time of the factor preparation.
@@ -254,6 +255,8 @@ def df_grad_factorised(mol, auxmol, L, C_H, C_P, entries, vec_of=None, nvec=None
 
     # two-index densities gamma + gamma^T, gamma = L^-T g L^-1
     for e, st in enumerate(entries):
+        if 'g' not in st:
+            continue
         Y = L.gamma(st['g'])
         gpq[:, :, vec_of[e]] += Y + Y.T
     # occupied form of the hole-hole vectors
