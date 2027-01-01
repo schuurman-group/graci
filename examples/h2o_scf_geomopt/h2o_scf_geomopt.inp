@@ -17,7 +17,8 @@
 # to change it.
 #
 # $geomopt optimises the geometry of an $scf section (method_label; the
-# only one if absent) and switches its gradient on. Steps are taken in
+# only one if absent) and switches its gradient on (for a state of an
+# $mrsftddft section see ch2o_mrsf_geomopt). Steps are taken in
 # redundant internal coordinates (coordinates = internal, default) or in
 # Cartesian coordinates (coordinates = cartesian) with a trust radius
 # (trust_radius, trust_min, trust_max), a model Hessian (hess_guess =

@@ -1,0 +1,58 @@
+# Geometry optimisation of the n -> pi* state S1 of formaldehyde with
+# CV-MRSF-TDDFT (BHHLYP/def2-SVP).
+#
+# state = n in a $geomopt section optimises the n-th adiabatic state
+# (1-based, in the order of the energies, over all irreps) of an
+# $mrsftddft section, for both variants (mrsf | cv-mrsf) and both spin
+# manifolds. method_label names the section; it can be left out if there
+# is only one. Without state the section optimises the SCF ground state
+# (see h2o_scf_geomopt, which also explains the other keywords). The
+# gradient of the state is requested automatically. Each step starts
+# from the orbitals, the Davidson vectors and the Z-vector of the
+# previous one.
+#
+# The geometries are written to geomopt_<label>.xyz; the objects of the
+# final geometry are stored in the checkpoint file with the labels
+# <label of the section>_<label of the $geomopt section>, here
+# singlets_opt.
+#
+# The state is followed by its number, not by its character. The
+# iteration table marks a neighbouring state within 0.1 eV (N), and
+# D or Z if the Davidson or the Z-vector iterations are not converged. If
+# the optimisation runs into a crossing, use $meciopt for the pair of
+# states. It is advisable to compute at least one state above the
+# optimised one.
+#
+# With use_sym = True the search stays in the point group of the input
+# geometry and the table gives the irrep of the state. S1 formaldehyde
+# then stays planar (C2v, 1A2); this is a saddle point 0.05 eV above the
+# pyramidal minimum found here from a slightly distorted start geometry.
+
+$molecule section
+ C   0.000000000   0.000000000   0.000000000
+ O   0.020000000   0.030000000   1.250000000
+ H   0.940000000   0.050000000  -0.580000000
+ H  -0.930000000   0.200000000  -0.600000000
+ basis   = def2-svp
+ use_sym = False
+$end
+
+# triplet reference
+$scf section
+ charge = 0
+ mult   = 3
+ xc     = bhlyp
+$end
+
+$mrsftddft section
+ label   = singlets
+ variant = cv-mrsf
+ mult    = 1
+ nstates = [4]
+$end
+
+$geomopt section
+ label        = opt
+ method_label = singlets
+ state        = 2
+$end

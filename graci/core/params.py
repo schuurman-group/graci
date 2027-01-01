@@ -257,6 +257,7 @@ meciopt_kword   = {'method_label'      : str,
 
 # geometry optimisation of the SCF ground state
 geomopt_kword   = {'method_label'      : str,
+                   'state'             : int,
                    'max_iter'          : int,
                    'trust_radius'      : float,
                    'trust_min'         : float,

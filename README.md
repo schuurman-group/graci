@@ -62,6 +62,23 @@ hessian, $geomopt) need the native backend. The energies of the two agree
 to within the convergence threshold of the SCF. A calculation that is
 restarted from a checkpoint file keeps the backend that is stored in it.
 
+## Geometry optimisation
+$geomopt optimises the geometry of the SCF ground state of an $scf
+section or, with the keyword state, of a state of an $mrsftddft section:
+
+- without state, method_label names the $scf section (native backend);
+- with state = n, method_label names the $mrsftddft section (variant =
+  mrsf or cv-mrsf), and its n-th state in the order of the energies is
+  optimised.
+
+method_label can be left out if there is only one such section. The state
+is followed by its number: the output marks a neighbouring state within
+0.1 eV and, with point-group symmetry, gives the irrep of the state at
+every step. Minimum-energy conical intersections are searched with
+$meciopt. The sections of the final geometry are stored in the checkpoint
+file as `<label of the section>_<label of the $geomopt section>`. Examples:
+h2o_scf_geomopt and ch2o_mrsf_geomopt.
+
 ## Nuclear Hessian of the SCF energy
 $scf hessian = true computes the analytic second derivatives of the SCF
 energy with respect to the nuclear coordinates (native backend: RHF/ROHF

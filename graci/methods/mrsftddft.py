@@ -505,9 +505,6 @@ class Mrsftddft(cimethod.Cimethod):
                          'factors: remove the keyword spc')
             if self.precision != 'double':
                 sys.exit('\n ERROR: variant = cv-mrsf requires precision = double')
-            if self.nac_pairs is not None:
-                sys.exit('\n ERROR: derivative couplings are not available yet '
-                         'for variant = cv-mrsf')
 
         if self.charge != self.scf.charge:
             sys.exit('\n ERROR: MRSF-TDDFT charge must equal the SCF charge')

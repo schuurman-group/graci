@@ -395,7 +395,8 @@ class Driver:
         if method is None:
             sys.exit(name+': method_label = '+str(opt_obj.method_label)+
                      ' does not name a'+('n ' if kind == '$scf' else ' ')+
-                     kind+' section')
+                     kind+' section'+
+                     (getattr(opt_obj, 'method_hint', '') if kind == '$scf' else ''))
         return method
 
     #
@@ -409,6 +410,14 @@ class Driver:
                 if type(method).__name__ == 'Scf']
         names = [str(scf.label) for scf in scf_objs] + [g[0] for g in geom]
         label = freq_obj.method_label
+        for opt, method in zip(opt_objs, opt_methods):
+            if type(method).__name__ != 'Scf' and label is not None and \
+               label in [str(s)+'_'+str(opt.label) for s in
+                         (method.label, method.scf_label)]:
+                sys.exit('\n $frequencies '+str(freq_obj.label)+': method_label = '+
+                         str(label)+' is a geometry of excited states ($'+
+                         type(opt).__name__.lower()+' '+str(opt.label)+'); there are '
+                         'frequencies for the ground state of $scf sections only\n')
         if label is None and len(names) == 1:
             label = names[0]
         if names.count(label) != 1:

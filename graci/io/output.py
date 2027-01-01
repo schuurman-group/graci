@@ -1054,7 +1054,8 @@ def print_geomopt_setup(opt, method, coords=None):
 
     with output_file(file_names['out_file'], 'a+') as outfile:
         outfile.write('\n\n Method section:   $'+type(method).__name__.lower()+
-                      ' '+str(method.label)+' (ground state, analytic gradients)')
+                      ' '+str(method.label)+' ('+('ground state' if opt.state is None else
+                      method.method_name()+' state '+str(opt.state))+', analytic gradients)')
         outfile.write('\n Algorithm:        restricted-step rational-function steps, '
                       'trust radius from the')
         outfile.write('\n                   ratio of the actual to the predicted '
@@ -1103,8 +1104,10 @@ def print_geomopt_iter_header():
 def print_geomopt_iter(row):
     """print one row of the iteration table of a geometry optimisation:
     convergence flags in the order gradient, step, energy change
-    (Y = met); notes: rejected trial steps, SCF cycles. Messages of the
-    optimiser about the coordinates are printed above the row"""
+    (Y = met); notes: rejected trial steps, SCF cycles; for a state of
+    MRSF-TDDFT also its irrep, Davidson (D) or Z-vector (Z) not
+    converged and a neighbouring state within 0.1 eV (N). Messages of
+    the optimiser about the coordinates are printed above the row"""
 
     f = row['flags']
     conv = ''.join('Y' if c else '.' for c in
@@ -1112,8 +1115,17 @@ def print_geomopt_iter(row):
                     f['step_max'] and f['step_rms'], f['energy']))
     info = row['info']
     notes = []
+    if info.get('irrep') is not None:
+        notes.append(str(info['irrep']))
     if row['nrej'] > 0:
         notes.append('rejected '+str(row['nrej']))
+    if not info.get('davidson_conv', True):
+        notes.append('D')
+    if not info.get('zvec_conv', True):
+        notes.append('Z')
+    gaps = [g for g in (info.get('gap_below'), info.get('gap_above')) if g is not None]
+    if gaps and min(gaps)*constants.au2ev < 0.1:
+        notes.append('N')
     if info.get('scf_cycles') is not None:
         notes.append('scf '+str(info['scf_cycles']))
     rho = '    ---' if row['rho'] is None else '{:7.2f}'.format(row['rho'])
@@ -1132,17 +1144,22 @@ def print_geomopt_iter(row):
     return
 
 #
-def print_geomopt_summary(opt):
-    """print the result of a geometry optimisation"""
+def print_geomopt_summary(opt, irrep=None):
+    """print the result of a geometry optimisation; irrep: that of the
+    optimised state at the final geometry"""
 
     status = {'converged': 'converged',
               'max_iter':  'NOT converged: maximum number of iterations reached',
               'rejected':  'NOT converged: too many rejected steps',
-              'failed':    'NOT converged: the SCF failed at the trial geometries'}
+              'failed':    'NOT converged: the '+('SCF' if opt.state is None else
+                           'electronic structure')+' failed at the trial geometries'}
 
     with output_file(file_names['out_file'], 'a+') as outfile:
         outfile.write('\n\n Geometry optimisation '+status.get(opt.status, str(opt.status))+
                       ' after {:d} steps'.format(opt.niter))
+        if opt.state is not None:
+            outfile.write('\n\n State '+str(opt.state)+
+                          ('' if irrep is None else ', irrep '+str(irrep)))
         outfile.write('\n\n E = {:17.10f} Eh   (change from the input geometry '
                       '{:.3e} Eh)'.format(opt.energy_final,
                                           opt.energy_final - float(opt.energies[0])))

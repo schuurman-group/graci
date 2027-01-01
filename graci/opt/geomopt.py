@@ -1,12 +1,15 @@
 """
-Geometry optimisation of the SCF ground state, $geomopt section.
+Geometry optimisation of the SCF ground state or of a state of MRSF-TDDFT
+or CV-MRSF-TDDFT, $geomopt section.
 
-The section names an $scf section (method_label; the only one if absent)
-that runs with the native backend, whose analytic nuclear gradients drive
-the optimisation ($scf gradient is switched on for it). The step-0 run of
-the $scf section, at the input geometry, provides the first energy and
-gradient (the driver requests it through prepare before the SCF sections
-run). From there the solver of graci.opt.meci_step takes steps in
+Without the keyword state the section names an $scf section (method_label;
+the only one if absent) that runs with the native backend, whose analytic
+nuclear gradients drive the optimisation ($scf gradient is switched on for
+it). With state = n it names an $mrsftddft section, and its n-th adiabatic
+state (in the order of the energies, over all irreps) is optimised. The
+step-0 run of the section, at the input geometry, provides the first
+energy and gradient (the driver requests it through prepare before the
+sections run). From there the solver of graci.opt.meci_step takes steps in
 Cartesian or in redundant internal coordinates
 (graci.opt.internal_coords): the state is handed to it as a degenerate
 pair with a null coupling vector, for which no constraint is active and
@@ -14,18 +17,24 @@ the steps are restricted-step rational-function steps (Besalu and Bofill)
 on the energy with a damped BFGS update of the model Hessian, accepted or
 rejected by the ratio of the actual to the predicted energy change. Each
 new geometry is evaluated by the adapter of graci.opt.method_adapter on
-copies of the SCF objects, started from the orbitals of the previous
-geometry. The step-0 objects are left unchanged, so other sections that
-use them see the input geometry.
+copies of the objects of the section, started from the orbitals (and the
+Davidson and Z-vectors) of the previous geometry. The step-0 objects are
+left unchanged, so other sections that use them see the input geometry.
 
 With point-group symmetry ($molecule use_sym or sym_grp) the search
-stays in the point group: the SCF gradient is totally symmetric, and
+stays in the point group: the gradient is totally symmetric, and
 the computational point group of the input geometry is pinned for all
 steps, with its origin and axes (Molecule.pin_symmetry), so that the
 group and the irrep labels do not change if a geometry reaches a higher
 symmetry. A stationary point found this way is a minimum within the
 point group only: it can be a saddle point with respect to
 displacements that lower the symmetry.
+
+A state n is followed by its number, not by its character: where it
+crosses another state the energy has a kink, and the optimisation cannot
+converge if the minimum of state n is at a conical intersection. The
+iteration table marks a neighbouring state within 0.1 eV, and with
+symmetry it gives the irrep of the state.
 """
 
 import sys
@@ -43,17 +52,21 @@ import graci.opt.method_adapter as method_adapter
 
 
 class Geomopt:
-    """Class constructor for ground-state geometry optimisation objects"""
+    """Class constructor for geometry optimisation objects"""
 
-    # the section that gives the energy and the gradient is an $scf
-    # section (the driver resolves method_label among them)
-    method_section = 'scf'
+    # end of the message for a method_label that is not found
+    method_hint = ('; a state of an $mrsftddft section is optimised with '
+                   'the keyword state')
 
     def __init__(self):
         # user defined quantities
         self.label          = 'opt'
-        # label of the $scf section; None = the only one
+        # label of the $scf section, with state that of the $mrsftddft
+        # section; None = the only one
         self.method_label   = None
+        # adiabatic state (1-based) of an $mrsftddft section; None = the
+        # SCF ground state
+        self.state          = None
         # maximum number of optimisation steps
         self.max_iter       = 50
         # initial, smallest and largest trust radius: norm of the step in
@@ -135,7 +148,7 @@ class Geomopt:
         self.grad_final     = None
         # wall time of the optimiser itself (s)
         self.opt_wall       = 0.
-        # the Scf object at the final geometry
+        # the Scf or Mrsftddft object at the final geometry
         self.final_method   = None
         # computational point group pinned for the steps ('c1' without
         # symmetry)
@@ -151,19 +164,61 @@ class Geomopt:
                 setattr(new, key, copy.deepcopy(value))
         return new
 
-    def prepare(self, method, scf, mol):
-        """
-        checks before the SCF sections run, and the request of the step-0
-        run: the gradient of the $scf section
-        """
+    @property
+    def method_section(self):
+        """the kind of section among which the driver looks up
+        method_label: 'scf' or 'ci' (the sections of excited states)"""
+        return 'scf' if self.state is None else 'ci'
+
+    def prepare_scf(self, method, scf):
+        """checks and requests for the SCF ground state"""
         if type(method).__name__ != 'Scf':
-            sys.exit('$geomopt: method_label must name an $scf section')
+            sys.exit('$geomopt: method_label must name an $scf section'+
+                     self.method_hint)
         if str(scf.backend).lower() != 'native':
             sys.exit('$geomopt: the $scf section '+str(scf.label)+' must use '
                      'backend = native (the backend with analytic gradients)')
         if scf.restart:
             sys.exit('$geomopt: the $scf section '+str(scf.label)+' must not be '
                      'restarted from a checkpoint file (restart = False)')
+        # the step-0 run computes the gradient (this also tightens the
+        # default orbital-gradient threshold of the SCF to 1e-6)
+        method_adapter.ScfAdapter.request(method)
+        return
+
+    def prepare_state(self, method, scf):
+        """checks and requests for a state of an $mrsftddft section"""
+        if type(method).__name__ != 'Mrsftddft':
+            sys.exit('$geomopt: with the keyword state, method_label must name an '
+                     '$mrsftddft section (the only excited states with analytic '
+                     'gradients)')
+        st = np.atleast_1d(self.state)
+        if st.size != 1 or not np.issubdtype(st.dtype, np.integer) or st[0] < 1:
+            sys.exit('$geomopt: state must be one state number, e.g. state = 2')
+        self.state = int(st[0])
+        if str(method.precision).lower() != 'double':
+            sys.exit('$geomopt: the $mrsftddft section must use precision = double')
+        nst = int(np.sum(method.nstates))
+        if self.state > nst:
+            sys.exit('$geomopt: state '+str(self.state)+' does not exist (the '
+                     +str(method.label)+' section has '+str(nst)+' states)')
+        if nst == self.state:
+            output.print_message('$geomopt: no state above '+str(self.state)+' is '
+                                 'computed; a state crossing it from above would go '
+                                 'unnoticed')
+        method_adapter.MrsftddftStateAdapter.request(method, self.state - 1)
+        # orbital noise of a loose SCF limits the gradients
+        if scf.conv_tol_grad is None:
+            scf.conv_tol_grad = 1.e-6
+            output.print_message('$geomopt: $scf conv_tol_grad set to 1e-6 (the '
+                                 'default leaves ~1e-4 Eh/Bohr of noise in the gradients)')
+        return
+
+    def prepare(self, method, scf, mol):
+        """
+        checks before the SCF and method sections run, and the request of
+        the step-0 run: the gradient of the SCF state or of state
+        """
         if len(mol.asym) < 2:
             sys.exit('$geomopt: at least two atoms are needed')
         if str(self.hess_guess).lower() not in ('lindh', 'unit'):
@@ -178,9 +233,10 @@ class Geomopt:
             sys.exit('$geomopt: the trust radii must satisfy '
                      '0 < trust_min <= trust_radius <= trust_max')
 
-        # the step-0 run computes the gradient (this also tightens the
-        # default orbital-gradient threshold of the SCF to 1e-6)
-        method_adapter.ScfAdapter.request(method)
+        if self.state is None:
+            self.prepare_scf(method, scf)
+        else:
+            self.prepare_state(method, scf)
         if scf.conv_tol_grad is not None and scf.conv_tol_grad > 1.e-5:
             output.print_message('$geomopt: $scf conv_tol_grad = '+str(scf.conv_tol_grad)+
                                  ' may limit the accuracy of the gradients (1e-6 advised)')
@@ -189,14 +245,19 @@ class Geomopt:
     @timing.timed
     def run(self, method):
         """optimise the geometry starting from the step-0 run of method
-        (the Scf object at the input geometry, with its gradient)"""
-        mol0 = method.mol
+        (the Scf or Mrsftddft object at the input geometry, with the
+        gradient)"""
+        mol0 = method.mol if self.state is None else method.scf.mol
         Z = mol0.pymol().atom_charges()
         self.asym = list(mol0.asym)
         self.units = str(mol0.units)
 
-        adapter = method_adapter.ScfAdapter(method, self.label,
-                                            step_output=self.step_output)
+        if self.state is None:
+            adapter = method_adapter.ScfAdapter(method, self.label,
+                                                step_output=self.step_output)
+        else:
+            adapter = method_adapter.MrsftddftStateAdapter(
+                method, self.state - 1, self.label, step_output=self.step_output)
         self.point_group = 'c1' if adapter.frame is None \
             else str(adapter.frame[0]).lower()
 
@@ -262,6 +323,11 @@ class Geomopt:
                    'acc': acc, 'events': solver.events[nevent[0]:],
                    'info': pt.info, 'x': pt.x.copy()}
             nevent[0] = len(solver.events)
+            irrep = pt.info.get('irrep')
+            if rows and irrep != rows[-1]['info'].get('irrep'):
+                row['events'] = row['events'] + [
+                    'state '+str(self.state)+' changes from '
+                    +str(rows[-1]['info'].get('irrep'))+' to '+str(irrep)]
             rows.append(row)
             if self.verbose:
                 output.print_geomopt_iter(row)
@@ -318,18 +384,21 @@ class Geomopt:
             else X*param.BOHR
         self.energy_final = float(pt.e[0])
         self.final_method = adapter.current()
-        self.grad_final = np.array(self.final_method.grad, dtype=float).reshape(natm, 3)
+        self.grad_final = adapter.gradient()
 
         if self.verbose:
-            output.print_geomopt_summary(self)
+            output.print_geomopt_summary(self, pt.info.get('irrep'))
 
         adapter.finalise()
         return
 
     def result_objs(self):
-        """the Molecule and Scf objects at the final geometry (to be
-        written to the checkpoint before this object)"""
-        scf = self.final_method
-        if scf is None:
+        """the Molecule and Scf objects (for a state also the Mrsftddft
+        object) at the final geometry, to be written to the checkpoint
+        before this object"""
+        method = self.final_method
+        if method is None:
             return []
-        return [scf.mol, scf]
+        if self.state is None:
+            return [method.mol, method]
+        return [method.scf.mol, method.scf, method]
