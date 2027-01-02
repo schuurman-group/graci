@@ -10,6 +10,7 @@ import hashlib
 import copy
 import numpy as np
 import graci.core.params as params
+import graci.core.carried_mos as carried_mos
 import graci.core.orbitals as orbitals
 import graci.io.output as output
 import graci.utils.timing as timing
@@ -744,27 +745,11 @@ class Scf:
     #
     def guess_dm(self, guess):
         """
-        returns the density matrix of the guess scf object
-        projected onto the current AO basis
-        
-        adapted from the PySCF uhf.init_guess_by_chkfile function
+        returns the density matrix of the occupied orbitals of the
+        guess scf object carried to the current geometry
+        (carried_mos.start_orbitals)
         """
-        
-        # PySCF mol objects
-        mol  = self.mol.mol_obj
-        mol0 = guess.mol.mol_obj
-       
-        # current AO overlaps
-        s = mol.intor_symmetric('int1e_ovlp')
-    
-        # guess MOs and occupations
-        mo0  = guess.orbs
-        occ0 = guess.orb_occ
-
-        # projection
-        mo       = scf.addons.project_mo_nr2nr(mol0, mo0, mol)
-        norm     = np.einsum('pi,pi->i', mo.conj(), s.dot(mo))
-        mo_coeff = mo / np.sqrt(norm)
+        mo_coeff, occ0 = carried_mos.start_orbitals(guess, self.mol.mol_obj)
 
         # construct the density matrix
         mo_occa = (occ0 > 1e-8).astype(np.double)

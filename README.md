@@ -104,10 +104,13 @@ it is neglected in both variants, which leaves an error of up to 3e-5
 Hartree/Bohr.
 
 For dynamics, guess_label in the $scf and in the $mrsftddft section names
-the section of the previous geometry: the density, the Davidson vectors
-and the Z-vectors then start from it. The example h2o_cv_mrsf_dynamics
-shows one time step with gradients, coupling and overlaps; h2o_cv_mrsf
-shows the states and their properties.
+the section of the previous geometry: the SCF, the Davidson vectors and
+the Z-vectors then start from it. The start orbitals of the SCF are the
+old occupied orbitals, moved with the atoms and rotated with the
+surroundings of each atom; with a different basis they are projected onto
+the new one. The example h2o_cv_mrsf_dynamics shows one time step with
+gradients, coupling and overlaps; h2o_cv_mrsf shows the states and their
+properties.
 
 ## Geometry optimisation
 $geomopt optimises the geometry of the SCF ground state of an $scf

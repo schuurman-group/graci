@@ -8,9 +8,9 @@ $geomopt) is returned as a degenerate pair with a null coupling vector.
 Each evaluation works on copies of the objects of the last accepted
 geometry (Molecule, Scf, method), labelled <label>_<meciopt label>, so the
 step-0 objects of the input geometry are never changed. The previous
-objects are the guesses of the next evaluation: the SCF density is
-projected from them, and the method's own warm starts (Davidson vectors,
-Z-vectors) use them.
+objects are the guesses of the next evaluation: the SCF starts from their
+occupied orbitals (core/carried_mos.py), and the method's own warm starts
+(Davidson vectors, Z-vectors) use them.
 
 The evaluator output is the tuple (x, (E_I, E_J), (g_I, g_J), h, info)
 of meci_step.MeciSolver, with x the geometry in Bohr (3N,), the
@@ -150,7 +150,7 @@ class MrsftddftAdapter:
         info = {}
         mol = displaced_mol(base.scf.mol, x, self.labels['mol'], self.frame)
 
-        # SCF from the projected density of the previous geometry
+        # SCF from the orbitals of the previous geometry
         t0 = time.time()
         scf = base.scf.copy()
         scf.label = self.labels['scf']

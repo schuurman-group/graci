@@ -35,6 +35,7 @@ import numpy as np
 from pyscf import df, gto
 from pyscf import scf as pyscf_scf
 from pyscf.dft import libxc
+import graci.core.carried_mos as carried_mos
 import graci.core.libs as libs
 import graci.interfaces.scf.scf_grad as scf_grad
 import graci.interfaces.scf.scf_hess as scf_hess
@@ -320,17 +321,12 @@ def blocked_mo_tensor(scf_obj, orbs):
 def guess_factors(scf_obj, mf, pymol, guess, nalpha, nbeta):
     """start factor X0 (nao, k0a) and k0b: alpha density X0 X0^T, beta
     density from the first k0b columns (RKS: D = 2 X0 X0^T)"""
-    S = pymol.intor_symmetric('int1e_ovlp')
     open_shell = nalpha > nbeta
 
-    # a previous Scf object (another geometry, or a re-optimisation):
-    # its MOs projected onto the present basis, as Scf.guess_dm
+    # a previous Scf object (another geometry, or a re-optimisation): its
+    # occupied orbitals carried to the present geometry, as Scf.guess_dm
     if guess is not None:
-        mol0 = guess.mol.mol_obj
-        mo = pyscf_scf.addons.project_mo_nr2nr(mol0, guess.orbs, pymol)
-        norm = np.einsum('pi,pi->i', mo, S @ mo)
-        mo = mo / np.sqrt(norm)
-        occ0 = np.asarray(guess.orb_occ)
+        mo, occ0 = carried_mos.start_orbitals(guess, pymol)
         closed = mo[:, occ0 > 1.5]
         single = mo[:, (occ0 > 0.5) & (occ0 < 1.5)]
         if open_shell:
@@ -340,6 +336,7 @@ def guess_factors(scf_obj, mf, pymol, guess, nalpha, nbeta):
 
     # a restart file, else PySCF's guess density: alpha = beta = D/2,
     # natural orbitals weighted by sqrt(n/2)
+    S = pymol.intor_symmetric('int1e_ovlp')
     init_mos = scf_obj.make_chkfile_name(scf_obj.init_guess)
     if os.path.exists(init_mos):
         D = pyscf_scf.hf.init_guess_by_chkfile(pymol, init_mos)
