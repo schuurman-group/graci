@@ -1,0 +1,57 @@
+# CV-MRSF-TDDFT states of water (BHHLYP/6-31G*, C2v symmetry).
+#
+# variant = cv-mrsf replaces the core -> virtual configurations of
+# MRSF-TDDFT by a complete set: every excitation from a doubly occupied
+# to a virtual orbital is combined with all states of the two singly
+# occupied orbitals (SOMOs) that give the spin of the section. The
+# energies then do not change when the two SOMOs, or the orbitals within
+# any other class, are rotated among themselves, and the gradients are
+# the exact derivatives of the energies. The potential energy surfaces
+# are smooth where the SOMOs change their character, which matters for
+# geometry optimisations, conical intersections and dynamics.
+#
+# The reference is the ROKS triplet (mult = 3 in $scf), as for
+# MRSF-TDDFT. All keywords of MRSF-TDDFT apply except spc and hfx (the
+# couplings are fixed by the functional), precision = single and the
+# truncated overlaps (mrsf_method = tlf0, tlf1, tlf2 in $overlap). The
+# weight of the core -> virtual configurations is printed for every
+# state.
+
+$molecule section
+ O   0.000000000   0.000000000  -0.041061554
+ H  -0.533194329   0.533194329  -0.614469223
+ H   0.533194329  -0.533194329  -0.614469223
+ basis   = 6-31g*
+ use_sym = True
+$end
+
+$scf section
+ charge = 0
+ mult   = 3
+ xc     = bhlyp
+$end
+
+# singlets, with the gradients of S0 and S1 and their coupling
+$mrsftddft section
+ label       = singlets
+ variant     = cv-mrsf
+ mult        = 1
+ nstates     = [3 1 1 2]
+ grad_states = [1 2]
+ nac_pairs   = [[1 2]]
+$end
+
+$mrsftddft section
+ label       = triplets
+ variant     = cv-mrsf
+ mult        = 3
+ nstates     = [2 1 1 2]
+$end
+
+$transition section
+ label        = singlets
+ init_label   = singlets
+ final_label  = singlets
+ init_states  = [1]
+ final_states = [2:7]
+$end

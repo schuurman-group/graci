@@ -1,0 +1,86 @@
+# The electronic structure of one time step of surface hopping with
+# CV-MRSF-TDDFT: two successive geometries of water, the gradients of S0
+# and S1 and their derivative coupling at both, and the overlaps between
+# the states of the two geometries.
+#
+# The second geometry starts from the first one: guess_label in $scf
+# projects the density of scf1, guess_label in $mrsftddft starts the
+# Davidson iterations and the Z-vector equations from the vectors of
+# step1. The results agree with those of a cold start to within the
+# convergence thresholds.
+#
+# The coupling <S0|d/dR S1> is printed in full, ETF-corrected and
+# ETF+ERF-corrected. Its product with the displacement of the atoms is,
+# for a small step, the overlap <S0(step1)|S1(step2)>; the signs of the
+# states at each geometry are arbitrary and are fixed by the diagonal of
+# the overlap matrix. The overlaps are exact (no truncation), which is
+# the only choice for cv-mrsf.
+#
+# conv_tol_grad = 1e-6 in $scf keeps the noise of the gradients below
+# 1e-6 Hartree/Bohr.
+
+$molecule section
+ label   = geom1
+ O   0.000000000   0.000000000  -0.041061554
+ H  -0.533194329   0.533194329  -0.614469223
+ H   0.533194329  -0.533194329  -0.614469223
+ basis   = 6-31g*
+ use_sym = False
+$end
+
+$molecule section
+ label   = geom2
+ O   0.000000000   0.000000000  -0.041061554
+ H  -0.523194329   0.533194329  -0.614469223
+ H   0.533194329  -0.533194329  -0.609469223
+ basis   = 6-31g*
+ use_sym = False
+$end
+
+$scf section
+ label         = scf1
+ mol_label     = geom1
+ charge        = 0
+ mult          = 3
+ xc            = bhlyp
+ conv_tol_grad = 1e-6
+$end
+
+$scf section
+ label         = scf2
+ mol_label     = geom2
+ guess_label   = scf1
+ charge        = 0
+ mult          = 3
+ xc            = bhlyp
+ conv_tol_grad = 1e-6
+$end
+
+$mrsftddft section
+ label       = step1
+ scf_label   = scf1
+ variant     = cv-mrsf
+ mult        = 1
+ nstates     = [4]
+ grad_states = [1 2]
+ nac_pairs   = [[1 2]]
+$end
+
+$mrsftddft section
+ label       = step2
+ scf_label   = scf2
+ guess_label = step1
+ variant     = cv-mrsf
+ mult        = 1
+ nstates     = [4]
+ grad_states = [1 2]
+ nac_pairs   = [[1 2]]
+$end
+
+$overlap section
+ label      = overlaps
+ bra_label  = step1
+ ket_label  = step2
+ bra_states = [1:4]
+ ket_states = [1:4]
+$end

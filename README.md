@@ -62,6 +62,53 @@ hessian, $geomopt) need the native backend. The energies of the two agree
 to within the convergence threshold of the SCF. A calculation that is
 restarted from a checkpoint file keeps the backend that is stored in it.
 
+## MRSF-TDDFT and CV-MRSF-TDDFT
+An $mrsftddft section computes singlet (mult = 1) or triplet (mult = 3)
+states, the ground state among them, as spin-flip excitations from a
+ROKS triplet reference (mult = 3 in the $scf section). The keyword
+variant selects the method:
+
+- variant = mrsf (default): mixed-reference spin-flip TDDFT in the
+  Tamm-Dancoff approximation;
+- variant = cv-mrsf: the excitations from the doubly occupied to the
+  virtual orbitals are combined with all states of the two singly
+  occupied orbitals (SOMOs) that give the spin of the section, four
+  configurations per excitation for singlets and five for triplets,
+  instead of one. The Hamiltonian is the form that is invariant to
+  rotations among the SOMOs.
+
+With cv-mrsf the energies and gradients do not change when the SOMOs are
+rotated among themselves. Its potential energy surfaces stay smooth where
+the SOMOs change their character, which makes it the better choice for
+conical intersections and dynamics. Both variants are only as continuous
+as their reference: if the ROKS triplet converges to another solution at
+some geometry, the energies jump. The vertical excitation energies of the
+two variants differ by up to about 0.3 eV (valence and Rydberg states of
+ethylene, formaldehyde and butadiene).
+
+Available for both variants and both spin manifolds: transition moments,
+densities and orbitals ($transition), state overlaps between two
+geometries ($overlap), analytic gradients (grad_states = [1 2]),
+derivative couplings (nac_pairs = [[1 2]]), and geometry and conical
+intersection optimisations ($geomopt, $meciopt). cv-mrsf has these
+restrictions:
+
+- the spin-pair couplings and the fraction of exact exchange are those of
+  the functional (no keywords spc and hfx);
+- precision = double only;
+- overlaps are exact only (mrsf_method = exact, the default).
+
+The gradients contain the response of the quadrature grid only for the
+reference (grid_response = true; default false). For the excitation part
+it is neglected in both variants, which leaves an error of up to 3e-5
+Hartree/Bohr.
+
+For dynamics, guess_label in the $scf and in the $mrsftddft section names
+the section of the previous geometry: the density, the Davidson vectors
+and the Z-vectors then start from it. The example h2o_cv_mrsf_dynamics
+shows one time step with gradients, coupling and overlaps; h2o_cv_mrsf
+shows the states and their properties.
+
 ## Geometry optimisation
 $geomopt optimises the geometry of the SCF ground state of an $scf
 section or, with the keyword state, of a state of an $mrsftddft section:
